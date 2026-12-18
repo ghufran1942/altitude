@@ -5,10 +5,10 @@
 # t0, per step: format, lint, and the tests of the units affected by
 # $DEVTEAM_CHANGED (newline-separated changed paths; $DEVTEAM_BASE is the
 # default branch). Empty: CHECK_T1 is used.
-CHECK_T0=""
+CHECK_T0="[ -d node_modules ] || npm ci --no-audit --no-fund; npm run build"
 # t1, per chain tip, merge and landing: format, lint, type check, all tests,
 # build. Deterministic. No network, no wall-clock tests (those are T3, in CI).
-CHECK_T1=""
+CHECK_T1="npm ci --no-audit --no-fund && npm run build"
 # Budgets in seconds. A slower run passes and is logged to .devteam/state/budget.log.
 T0_BUDGET=120
 T1_BUDGET=600
@@ -22,7 +22,8 @@ T1_BUDGET=600
 # BUILD_ENV='RUSTC_WRAPPER=sccache
 # CARGO_INCREMENTAL=0
 # CARGO_TARGET_DIR=$DEVTEAM_CACHE/target-$DEVTEAM_SLOT'
-BUILD_ENV=""
+BUILD_ENV='npm_config_cache=$HOME/.npm
+VITE_CACHE_DIR=$DEVTEAM_CACHE/vite-$DEVTEAM_SLOT'
 # Retry a failing check once; a pass on retry is logged as flaky.
 FLAKY_RETRY=1
 # Extended regex naming a failure line in check output. Unset: a generic default.
@@ -30,11 +31,11 @@ FLAKY_RETRY=1
 
 # --- CI ---
 # 1: push integration/<slug> so CI runs on it.
-CI_PUSH=0
+CI_PUSH=1
 # 1: a chain lands only after CI passed for the integration branch tip (needs CI_PUSH=1 and gh).
-CI_GATE=0
+CI_GATE=1
 # 1: the main session pushes the default branch after landing.
-PUSH_DEFAULT=0
+PUSH_DEFAULT=1
 
 # --- Automation ---
 # Land a design with no open questions without asking.

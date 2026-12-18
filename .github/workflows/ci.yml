@@ -25,8 +25,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      # TOOLCHAIN SETUP: replaced by the integrator with this project's
-      # setup steps (language version, dependency cache, install).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
 
       - name: Check (t1)
         run: |
@@ -41,16 +44,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      # TOOLCHAIN SETUP: as in t1.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
 
-      # T2 TOOLS: replaced by the integrator with the tools this toolchain has.
-      # Each is one step that fails the job on a finding:
-      #   - dependency and licence audit
-      #   - secret scan of the pushed range
-      #   - coverage with a floor (the floor is recorded in guardrails.md)
-      #   - mutation testing limited to files changed against the default branch
-      - name: Gate (t2)
-        run: echo "t2: no tools configured yet"
+      - name: Dependency audit
+        run: npm audit --audit-level=high --omit=dev
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   steps:
     if: github.event_name != 'schedule' && startsWith(github.ref_name, 'integration/')
@@ -60,7 +65,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      # TOOLCHAIN SETUP: as in t1.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
 
       - name: Check each step (t0)
         env:
@@ -87,9 +96,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # TOOLCHAIN SETUP: as in t1.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
 
-      # T3 TESTS: replaced by the integrator: performance and wall-clock tests
-      # excluded from CHECK_T1, and the full mutation run.
       - name: Scheduled (t3)
-        run: echo "t3: no tests configured yet"
+        run: |
+          npm audit --audit-level=moderate
+          echo "t3: no slow tests exist yet"
