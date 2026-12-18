@@ -1,0 +1,104 @@
+# devteam project settings. Sourced by bash. Owned by the integrator agent:
+# /devteam:init fills it in; edit by hand to override.
+
+# --- Checks ---
+# t0, per step: format, lint, and the tests of the units affected by
+# $DEVTEAM_CHANGED (newline-separated changed paths; $DEVTEAM_BASE is the
+# default branch). Empty: CHECK_T1 is used.
+CHECK_T0=""
+# t1, per chain tip, merge and landing: format, lint, type check, all tests,
+# build. Deterministic. No network, no wall-clock tests (those are T3, in CI).
+CHECK_T1=""
+# Budgets in seconds. A slower run passes and is logged to .devteam/state/budget.log.
+T0_BUDGET=120
+T1_BUDGET=600
+# t1 checks running at once. Unset: cores / 4, at least 1.
+# CHECK_PARALLEL=2
+# t0 checks (and agents' Proof runs, check.sh --run) at once. Unset: cores / 2.
+# T0_PARALLEL=4
+# Environment for every check and Proof run, one NAME=value per line; may use
+# $DEVTEAM_SLOT (t0.1, t1.2, ...), $DEVTEAM_CACHE (.devteam/cache) and $HOME.
+# Share build output across worktrees instead of one build per worktree. Rust:
+# BUILD_ENV='RUSTC_WRAPPER=sccache
+# CARGO_INCREMENTAL=0
+# CARGO_TARGET_DIR=$DEVTEAM_CACHE/target-$DEVTEAM_SLOT'
+BUILD_ENV=""
+# Retry a failing check once; a pass on retry is logged as flaky.
+FLAKY_RETRY=1
+# Extended regex naming a failure line in check output. Unset: a generic default.
+# FAIL_PATTERN='(FAILED|panicked at|error\[)'
+
+# --- CI ---
+# 1: push integration/<slug> so CI runs on it.
+CI_PUSH=0
+# 1: a chain lands only after CI passed for the integration branch tip (needs CI_PUSH=1 and gh).
+CI_GATE=0
+# 1: the main session pushes the default branch after landing.
+PUSH_DEFAULT=0
+
+# --- Automation ---
+# Land a design with no open questions without asking.
+AUTO_DESIGN=1
+# Land a chain without asking when it is integrated, reviewed, step-checked,
+# CI-gated (if CI_GATE=1) and touches nothing in LAND_HOLD.
+AUTO_LAND=1
+# Space-separated globs. Chains touching these wait for /devteam:land.
+# Example: LAND_HOLD="migrations/* db/schema.* src/auth/* .env*"
+LAND_HOLD=""
+# Start a chain on top of its one unfinished After chain once that chain is reviewed.
+STACK=1
+# Run the t0 check at every step commit before a chain may auto-land.
+STEP_CHECK=1
+# Re-plan a step that is too big or stuck; re-plans allowed per chain.
+REPLAN=1
+REPLAN_MAX=3
+# Review rounds of changes-requested before a chain is parked.
+REVIEW_MAX=3
+# Chains building at once. Unset: the number of cores.
+# MAX_PARALLEL=8
+# Free disk below which no new chain starts, GB.
+DISK_MIN_GB=30
+
+# --- Watchdog and pacing ---
+# A subagent is stalled after this many idle minutes (no transcript, commit or
+# file change), or AGENT_TOOL_MIN while one tool call runs; a tester,
+# implementer or reviewer also after AGENT_MAX_MIN in total. Stalled agents are
+# stopped and restarted once per step, then the chain is parked.
+AGENT_IDLE_MIN=20
+AGENT_TOOL_MIN=75
+AGENT_MAX_MIN=120
+# Pace runs by the Claude usage window (usage.sh reads the status line's cache):
+# at USAGE_SOFT percent half as many chains start; at USAGE_HARD the run pauses
+# until the window resets.
+USAGE_PACING=1
+USAGE_SOFT=80
+USAGE_HARD=95
+
+# --- Limits ---
+# Changed lines per step: planning target, and the size step.sh rejects.
+STEP_TARGET=150
+STEP_MAX=400
+# A longer chain whose steps fall into independent groups must be split (chains.sh --check --strict).
+PLAN_MAX_CHAIN_STEPS=6
+# Requirement gaps logged during a build that trigger a requirements revision.
+GAP_MAX=10
+# Reference digest size limits, in lines.
+DIGEST_QUICKREF_MAX=100
+DIGEST_CARD_MAX=120
+
+# --- Memory (gbrain, github.com/garrytan/gbrain) ---
+# 1: a design snapshots this project's and shared memory into docs/design/<slug>/memory.md,
+# and landed designs and retros propose memory for /devteam:remember. Off when gbrain is not installed.
+MEMORY=1
+# The project's name in the brain (default: origin's repository name) and its other names.
+# MEMORY_PROJECT=
+# MEMORY_ALIASES=""
+# Pages and facts in a snapshot, each.
+MEMORY_LIMIT=10
+
+# --- Housekeeping ---
+PRUNE_LANDED=1
+STALE_HOURS=24
+
+# Set if the default branch is not detected from origin/HEAD.
+# DEFAULT_BRANCH=main

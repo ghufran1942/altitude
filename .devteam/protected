@@ -1,0 +1,6 @@
+# Extra paths agents may not edit, one shell glob per line, relative to the repo root.
+# Always protected: REVIEW.md and this file. .devteam/config and .github/workflows/* belong
+# to the integrator. docs/reference/digest/* belongs to the digester.
+docs/reference/*
+# Example:
+# tests/golden/*

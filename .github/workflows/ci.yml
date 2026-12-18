@@ -1,0 +1,95 @@
+name: ci
+
+# Owned by the integrator agent (/devteam:init fits it to the project's toolchain).
+#   t1    every push: the full check (CHECK_T1 from .devteam/config)
+#   t2    integration/** and the default branch: audit, secret scan, coverage,
+#         mutation testing of changed files. Landing waits for it when CI_GATE=1.
+#   steps integration/**: the t0 check at every step commit
+#   t3    scheduled: performance and wall-clock tests, full mutation run. Reports only.
+on:
+  push:
+    branches: [main, master, 'chain/**', 'integration/**']
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  t1:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # TOOLCHAIN SETUP: replaced by the integrator with this project's
+      # setup steps (language version, dependency cache, install).
+
+      - name: Check (t1)
+        run: |
+          set -a; . .devteam/config; set +a
+          bash -c "${CHECK_T1:-$CHECK}"
+
+  t2:
+    if: github.event_name != 'schedule' && (startsWith(github.ref_name, 'integration/') || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # TOOLCHAIN SETUP: as in t1.
+
+      # T2 TOOLS: replaced by the integrator with the tools this toolchain has.
+      # Each is one step that fails the job on a finding:
+      #   - dependency and licence audit
+      #   - secret scan of the pushed range
+      #   - coverage with a floor (the floor is recorded in guardrails.md)
+      #   - mutation testing limited to files changed against the default branch
+      - name: Gate (t2)
+        run: echo "t2: no tools configured yet"
+
+  steps:
+    if: github.event_name != 'schedule' && startsWith(github.ref_name, 'integration/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # TOOLCHAIN SETUP: as in t1.
+
+      - name: Check each step (t0)
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          set -a; . .devteam/config; set +a
+          cmd="${CHECK_T0:-${CHECK_T1:-$CHECK}}"
+          failed=0
+          for sha in $(git rev-list --reverse --no-merges "origin/$DEFAULT..HEAD"); do
+            git checkout -q "$sha"
+            export DEVTEAM_TIER=t0 DEVTEAM_BASE="origin/$DEFAULT"
+            export DEVTEAM_CHANGED="$(git diff --name-only "$sha^" "$sha")"
+            if bash -c "$cmd" >/tmp/step.log 2>&1; then
+              echo "pass $(git log -1 --format='%h %s')"
+            else
+              echo "::error::FAIL $(git log -1 --format='%h %s')"; tail -n 30 /tmp/step.log; failed=1
+            fi
+          done
+          exit "$failed"
+
+  t3:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # TOOLCHAIN SETUP: as in t1.
+
+      # T3 TESTS: replaced by the integrator: performance and wall-clock tests
+      # excluded from CHECK_T1, and the full mutation run.
+      - name: Scheduled (t3)
+        run: echo "t3: no tests configured yet"
