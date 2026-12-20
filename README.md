@@ -5,12 +5,16 @@ A focus tool: a Pomodoro timer, a zoomable project hierarchy (Year → Milestone
 It runs three ways from one codebase:
 
 - **Local-only web app** — no accounts, data lives in the browser. Works out of the box.
-- **Synced web app (PWA)** — sign in, and your plans sync across every device in real time via Supabase. Installable to the home screen on iOS/iPadOS/Android and to the desktop on Windows/macOS.
+- **Synced web app (PWA)** — sign in, and your plans sync across every device in real time through your own server. Installable to the home screen on iOS/iPadOS/Android and to the desktop on Windows/macOS.
 - **Native apps** — wrapped with Capacitor for real iOS and Android builds (with native local-notification reminders).
+
+The synced setup has three blocks, each in its own container: `frontend/` (nginx with the app), `backend/` (Rust API) and `database/` (PostgreSQL). A cloud server can run a hot standby copy for failover.
 
 ---
 
 ## 1. Run it locally
+
+Local-only, frontend alone:
 
 ```bash
 cd frontend
@@ -18,41 +22,37 @@ npm install
 npm run dev
 ```
 
-Open the printed URL. With no Supabase keys set, it starts in **local-only** mode — everything works, data just stays on that device.
+Open the printed URL. With no `VITE_API_URL` set, it starts in **local-only** mode — everything works, data just stays on that device.
 
----
-
-## 2. Turn on cross-device sync (Supabase)
-
-1. Create a free project at https://supabase.com.
-2. In the dashboard: **SQL Editor → New query**, paste the contents of `database/legacy-supabase/schema.sql`, and **Run**. This creates the `app_state` table, locks it down with row-level security (each user sees only their own data), and enables realtime.
-3. **Project Settings → API**: copy the **Project URL** and the **anon public** key.
-4. Copy `.env.example` to `.env` and paste them in:
-   ```
-   VITE_SUPABASE_URL=https://YOUR-PROJECT.supabase.co
-   VITE_SUPABASE_ANON_KEY=YOUR-ANON-PUBLIC-KEY
-   ```
-5. Restart `npm run dev`. You'll now get a sign-in screen. Create an account on each device with the **same email/password** and they share one synced workspace.
-
-Auth uses email + password. In Supabase → **Authentication → Providers**, you can turn email confirmation on or off; for a personal tool it's fine to leave it off so accounts work instantly. (You can also enable magic links or Google there later — no app code changes needed for the basic flow.)
-
-**How sync works:** the whole workspace is stored as one JSON row per user and pushed (debounced) on every change; other devices receive it over Supabase realtime and update live. It's last-write-wins, which is ideal for a single person on a few devices. Every device also keeps a local copy, so the app still works offline and re-syncs when it reconnects.
-
----
-
-## 3. Deploy the web app / PWA
-
-Build first:
+With sync, all three blocks in Docker:
 
 ```bash
-npm run build      # outputs to dist/
+cp deploy/.env.example deploy/.env     # set POSTGRES_PASSWORD and JWT_SECRET, and ALLOW_SIGNUP=true
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build --wait
 ```
 
-Then pick a host (all have free tiers):
+Open `http://localhost:8080`.
 
-- **Netlify / Cloudflare Pages** — drag the `dist/` folder onto their dashboard, or connect the git repo (build command `npm run build`, publish dir `dist`). `netlify.toml` is included.
-- **Vercel** — import the repo; `vercel.json` is included. Add the two `VITE_SUPABASE_*` values as Environment Variables in the host's settings (so the built site can reach Supabase).
-- **GitHub Pages** — works too, but if it's a project site under `/<repo>/`, set `base: "/<repo>/"` in `vite.config.js` first.
+---
+
+## 2. Cross-device sync
+
+Sign in with the **same email and password** on each device, and they share one workspace. The sign-in screen has no sign-up form yet: create users with `altitude-backend create-user` (see `deploy/README.md`), or call `POST /api/auth/signup` when `ALLOW_SIGNUP=true`.
+
+**How sync works:** the whole workspace is stored as one JSON row per user and saved on every change. The backend tells every other signed-in device over a WebSocket, and they update live. It's last-write-wins, which is ideal for a single person on a few devices. Every device also keeps a local copy, so the app still works offline and re-syncs when it reconnects.
+
+**Coming from v1 (Supabase)?** `altitude-backend import-supabase` copies your users, passwords and data. See `backend/README.md`.
+
+---
+
+## 3. Deploy
+
+`deploy/README.md` is the server guide:
+
+- the main server (local), with Docker Compose;
+- HTTPS in front of it;
+- nightly backups and restore;
+- the backup server (cloud) as a hot standby, with failover and failback.
 
 ### Install it as an app
 - **iPhone / iPad (Safari):** open the URL → Share → **Add to Home Screen**.
@@ -65,6 +65,8 @@ It then launches full-screen with its own icon and works offline.
 ## 4. Build the native iOS / Android apps (Capacitor)
 
 Prerequisites: **Xcode** (for iOS, macOS only) and/or **Android Studio** (for Android).
+
+Run these in `frontend/`. For sync, set `VITE_API_URL` in `frontend/.env` to your server's public HTTPS address first.
 
 ```bash
 # generate app icons + splash from resources/ (one-time, and after art changes)
@@ -164,4 +166,4 @@ deploy/                  Docker Compose for the main server, smoke test, server 
 ```
 
 ## Reset your data
-Local-only: clear the site's storage in the browser, or run `localStorage.removeItem('altitude-app-v2')` in the console. Synced: delete your row in the Supabase `app_state` table.
+Local-only: clear the site's storage in the browser, or run `localStorage.removeItem('altitude-app-v2')` in the console. Synced: delete your row in the `app_state` table of the v2 database.
