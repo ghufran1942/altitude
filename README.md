@@ -160,6 +160,7 @@ database/
   migrations/            the v2 schema; the backend applies it at start
   legacy-supabase/       the v1 Supabase schema, kept as the source for the data migration
 sandbox/                 Ubuntu + PostgreSQL 16 in Docker, for tests
+deploy/                  Docker Compose for the main server, smoke test, server guide
 ```
 
 ## Reset your data

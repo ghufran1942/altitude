@@ -7,11 +7,12 @@ Keep this file short. It is a map; details live in the files it points to.
 - Full check (t1): `CHECK_T1` in `.devteam/config`. `/devteam:check` runs it; `/devteam:check t0` runs the per-step check.
 - Test database: `sandbox/run.sh` (Ubuntu + PostgreSQL 16 in Docker, port 55432). Schema tests: `sandbox/test-db.sh`.
 - Run the frontend: `cd frontend && npm ci && npm run dev`. Tests: `npm test` (Vitest). Build: `npm run build`.
+- Whole stack: `deploy/compose.yml`; end-to-end test: `deploy/smoke-test.sh`. See `deploy/README.md`.
 - Run the backend: see `backend/README.md`. Tests: `cd backend && cargo test`. One test: `cargo test --test api budget_round_trip`.
 
 ## Where things are
 
-- `frontend/` - React app (Vite, PWA, Capacitor). `backend/` - Rust API (Axum, sqlx). `database/` - PostgreSQL schema (`migrations/`), image, tests. `sandbox/` - local test database.
+- `frontend/` - React app (Vite, PWA, Capacitor). `backend/` - Rust API (Axum, sqlx). `database/` - PostgreSQL schema (`migrations/`), image, tests. `sandbox/` - local test database. `deploy/` - Docker Compose for the servers.
 - `docs/reference/` - seed documents chosen by a human. Agents never edit them and, after the digest exists, never read them.
 - `docs/reference/digest/` - the digest of those documents: `QUICKREF.md` (topic -> card), `cards/` (formulas, constants, required behaviours, with item IDs), `sources/` (every item with its locator). Cite item IDs (`S1-F03`). Only the digester edits it.
 - `GLOSSARY.md`, `docs/adr/` - domain terms and settled decisions, if present.

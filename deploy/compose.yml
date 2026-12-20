@@ -1,0 +1,69 @@
+# Altitude: the three blocks on one server.
+#
+#   cp deploy/.env.example deploy/.env    # then fill in the secrets
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+#
+# Only the frontend publishes a web port. The database publishes 5432 only on
+# DB_PUBLISH_ADDR (default 127.0.0.1), for the cloud standby over the tunnel.
+# The frontend cannot reach the database: they share no network.
+
+name: altitude
+
+services:
+  db:
+    build: ../database
+    image: altitude-db:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: altitude
+      POSTGRES_DB: altitude
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-}
+      REPLICATION_CIDR: ${REPLICATION_CIDR:-100.64.0.0/10}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "${DB_PUBLISH_ADDR:-127.0.0.1}:${DB_PUBLISH_PORT:-5432}:5432"
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U altitude -d altitude"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: altitude-backend:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://altitude:${POSTGRES_PASSWORD}@db:5432/altitude
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      RUST_LOG: ${RUST_LOG:-altitude_backend=info,tower_http=info}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data, web]
+
+  frontend:
+    build: ../frontend
+    image: altitude-frontend:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+    ports:
+      - "${HTTP_PUBLISH_ADDR:-0.0.0.0}:${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [web]
+
+volumes:
+  db-data:
+
+networks:
+  data:
+  web:
