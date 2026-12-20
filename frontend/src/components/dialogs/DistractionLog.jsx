@@ -18,7 +18,7 @@ export function DistractionLog({ C, distractions, onChange, onClose }) {
             {distractions.map((d) => (
               <div key={d.id} style={{ display: "flex", gap: 10, alignItems: "baseline", fontSize: 14,
                 borderBottom: `1px solid ${C.border}`, paddingBottom: 8 }}>
-                <span style={{ fontSize: 11, color: C.muted, whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: 12, color: C.muted, whiteSpace: "nowrap" }}>
                   {new Date(d.ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                 </span>
                 <span style={{ flex: 1 }}>{d.text}</span>

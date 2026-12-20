@@ -27,7 +27,7 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
     : dropPos === "inside" ? { boxShadow: `0 0 0 2px ${C.accent}` }
     : null;
 
-  const smallBtn = { fontFamily: font, fontSize: 11, fontWeight: 600, cursor: "pointer",
+  const smallBtn = { fontFamily: font, fontSize: 12, fontWeight: 600, cursor: "pointer",
     padding: "4px 8px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.surface, color: C.muted };
   const menuItem = { display: "block", width: "100%", textAlign: "left", fontFamily: font, fontSize: 13,
     padding: "8px 12px", background: "none", border: "none", cursor: "pointer", color: C.ink };
@@ -176,7 +176,7 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
             style={{ fontSize: 14, fontWeight: 500, textDecoration: done ? "line-through" : "none",
             color: done ? C.muted : C.ink, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             {n.title}
-            {p && <span style={{ fontSize: 11, color: C.muted }}>{p.done}/{p.total} · {pct}%</span>}
+            {p && <span style={{ fontSize: 12, color: C.muted }}>{p.done}/{p.total} · {pct}%</span>}
           </div>
         )}
         {n.deadline && !editing && (

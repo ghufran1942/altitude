@@ -77,7 +77,7 @@ export function SinceManager({ C, font, items, log, onChange, onAddReset, onRemo
                     ) : resets.map((k) => (
                       <div key={k} style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0" }}>
                         <span style={{ fontSize: 12, color: C.muted, minWidth: 92 }}>{k}</span>
-                        <button style={{ ...small, fontSize: 11, padding: "2px 7px", color: C.danger }}
+                        <button style={{ ...small, fontSize: 12, padding: "2px 7px", color: C.danger }}
                           onClick={() => onRemoveReset(item.id, k)}>Remove</button>
                       </div>
                     ))}

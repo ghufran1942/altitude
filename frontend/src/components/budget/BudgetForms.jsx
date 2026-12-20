@@ -13,7 +13,7 @@ export const smallBtn = (C, font) => ({
   padding: "5px 10px", borderRadius: 7, border: `1px solid ${C.border}`,
   background: C.surface, color: C.muted,
 });
-const label = (C) => ({ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" });
+const label = (C) => ({ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" });
 
 /* ---------------- transaction form ---------------- */
 
@@ -122,7 +122,7 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
               <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
-          <div style={{ fontSize: 11, color: C.muted, marginTop: 6, lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: C.muted, marginTop: 6, lineHeight: 1.5 }}>
             Transfers move your own money — they don't count as income or spending.
           </div>
         </div>
@@ -241,7 +241,7 @@ export function AccountManager({ C, font, accounts, balances, openings, onCreate
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 8, paddingBottom: 6,
-        fontSize: 11, color: C.muted }}>
+        fontSize: 12, color: C.muted }}>
         <span style={{ flex: 1, minWidth: 0 }}>Account</span>
         <span style={{ width: 78 }} />
         {onSetStarting && <span style={{ width: 92, textAlign: "right" }}>Opening</span>}
@@ -256,7 +256,7 @@ export function AccountManager({ C, font, accounts, balances, openings, onCreate
             padding: "9px 0", borderBottom: `1px solid ${C.border}` }}>
             <input value={a.name} onChange={(e) => onUpdate(a.id, { name: e.target.value })}
               aria-label="Account name" style={{ ...f, flex: 1, minWidth: 0 }} />
-            <span style={{ fontSize: 11, color: C.muted, width: 78 }}>
+            <span style={{ fontSize: 12, color: C.muted, width: 78 }}>
               {KINDS.find(([k]) => k === a.kind)?.[1] || a.kind}
             </span>
             {onSetStarting && (
@@ -301,7 +301,7 @@ export function AccountManager({ C, font, accounts, balances, openings, onCreate
           placeholder={kind === "credit" ? "Amount currently owed" : "Starting balance"}
           inputMode="decimal" style={{ ...f, marginBottom: 10 }} />
         {kind === "credit" && (
-          <div style={{ fontSize: 11, color: C.muted, marginBottom: 10, lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: C.muted, marginBottom: 10, lineHeight: 1.5 }}>
             Enter what you owe as a positive number — it's recorded as debt. Existing
             balances are stored as a dated starting entry, so they never count as spending.
           </div>
@@ -386,7 +386,7 @@ export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpda
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 8, paddingBottom: 6,
-        fontSize: 11, color: C.muted }}>
+        fontSize: 12, color: C.muted }}>
         <span style={{ flex: 1, minWidth: 0 }}>Envelope</span>
         <span style={{ width: 78, textAlign: "right" }}>This month</span>
         <span style={{ width: 88, textAlign: "right" }}>Monthly limit</span>

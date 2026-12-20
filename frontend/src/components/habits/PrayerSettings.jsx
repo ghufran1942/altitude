@@ -121,7 +121,7 @@ export function PrayerSettings({ C, font, prayer, onChange, onAddPrayerHabits, h
             {PRAYERS.map((p) => (
               <div key={p.id} style={{ background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8,
                 padding: "7px 9px" }}>
-                <div style={{ fontSize: 11, color: C.muted, marginBottom: 2 }}>{p.label}</div>
+                <div style={{ fontSize: 12, color: C.muted, marginBottom: 2 }}>{p.label}</div>
                 <div style={{ fontSize: 13, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                   {fmtTime(times[p.id])}
                 </div>

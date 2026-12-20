@@ -58,7 +58,7 @@ export function TimerPanel({ C, display, timer, isPhone, phoneVisible, activeTas
         <button className="btn" onClick={() => timer.reset()}>Reset</button>
         <button className="btn" onClick={timer.skip}>Skip</button>
       </div>
-      <div style={{ fontSize: 11, color: C.muted, textAlign: "center", marginBottom: 14 }}>
+      <div style={{ fontSize: 12, color: C.muted, textAlign: "center", marginBottom: 14 }}>
         Space start/pause · N new item · D log a distraction
       </div>
 
@@ -66,7 +66,7 @@ export function TimerPanel({ C, display, timer, isPhone, phoneVisible, activeTas
         <div style={{ background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 10,
           padding: "10px 12px", fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
           {timer.banner.text}
-          <button onClick={timer.dismissBanner} aria-label="Dismiss message" className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
+          <button onClick={timer.dismissBanner} aria-label="Dismiss message" className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 12 }}>ok</button>
         </div>
       )}
 

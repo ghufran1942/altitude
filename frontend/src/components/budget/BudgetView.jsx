@@ -355,7 +355,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   }
 
   const card = { background: C.bg, borderRadius: 10, padding: "11px 13px" };
-  const cardLabel = { fontSize: 11, color: C.muted, marginBottom: 3 };
+  const cardLabel = { fontSize: 12, color: C.muted, marginBottom: 3 };
   const cardValue = { fontSize: 16, fontWeight: 600, fontVariantNumeric: "tabular-nums" };
 
   return (
@@ -374,7 +374,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         <div style={{ flex: 1 }} />
         {local && (
           <>
-            {!isPhone && <span style={{ fontSize: 11, color: C.muted }}>this device only</span>}
+            {!isPhone && <span style={{ fontSize: 12, color: C.muted }}>this device only</span>}
             <button style={btn} onClick={resetLocal}>Reset</button>
           </>
         )}
@@ -452,14 +452,14 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
           .map(([label, list, total, isCard]) => (
             <div key={label} style={{ background: C.bg, borderRadius: 10, padding: "11px 13px" }}>
               <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 7 }}>
-                <span style={{ fontSize: 11, color: C.muted }}>{label}</span>
+                <span style={{ fontSize: 12, color: C.muted }}>{label}</span>
                 <div style={{ flex: 1 }} />
                 <span style={{ fontSize: 16, fontWeight: 600, fontVariantNumeric: "tabular-nums",
                   color: total < 0 ? (isCard ? C.amber : C.danger) : C.ink }}>{money(total)}</span>
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "3px 12px" }}>
                 {list.map((a) => (
-                  <span key={a.id} style={{ fontSize: 11.5, color: C.muted }}>
+                  <span key={a.id} style={{ fontSize: 12, color: C.muted }}>
                     {a.name}{" "}
                     <span style={{ fontVariantNumeric: "tabular-nums",
                       color: a.balance < 0 ? (isCard ? C.amber : C.danger) : C.ink }}>
@@ -512,13 +512,13 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
                 {/* Both columns keep their width even when empty, so the
                     amounts stay in one line down the list. */}
                 {!isPhone && (
-                  <span style={{ fontSize: 11, width: 96, textAlign: "right",
+                  <span style={{ fontSize: 12, width: 96, textAlign: "right",
                     color: limit != null && over ? C.amber : C.muted }}>
                     {base == null ? "" : limit != null ? `limit ${money(limit)}` : `avg ${money(base)}`}
                   </span>
                 )}
                 {!isPhone && (
-                  <span style={{ fontSize: 11, width: 92, textAlign: "right", fontWeight: 700,
+                  <span style={{ fontSize: 12, width: 92, textAlign: "right", fontWeight: 700,
                     fontVariantNumeric: "tabular-nums", color: C.amber }}>
                     {over ? `over ${money(spent - base)}` : ""}
                   </span>
@@ -537,7 +537,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
           {filterEnvelope ? "Filtered" : "Transactions"} · {visible.length}
         </div>
         {filterEnvelope && (
-          <button style={{ ...btn, fontSize: 11, padding: "3px 8px" }}
+          <button style={{ ...btn, fontSize: 12, padding: "3px 8px" }}
             onClick={() => setFilterEnvelope("")}>Clear filter</button>
         )}
       </div>

@@ -90,7 +90,7 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
 
       {graded.length > 0 && (
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap",
-          fontSize: 11, color: C.muted, marginBottom: 10 }}>
+          fontSize: 12, color: C.muted, marginBottom: 10 }}>
           {MARK_KEYS.map((m) => (
             <span key={m} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <span style={{ width: 13, height: 13, borderRadius: "50%", background: markColor(C, m),
@@ -115,7 +115,7 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
               <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
                 {/* The dates are shown once, here; the cells below are plain dots. */}
                 {WD.map((d, di) => (
-                  <div key={di} style={{ fontSize: 10, lineHeight: 1.3, textAlign: "center",
+                  <div key={di} style={{ fontSize: 12, lineHeight: 1.3, textAlign: "center",
                     color: wk[di] === today ? C.ink : C.muted,
                     fontWeight: wk[di] === today ? 700 : 400 }}>
                     {d}<br />{wk[di].slice(8).replace(/^0/, "")}
@@ -154,7 +154,7 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
                     textDecoration: on ? "line-through" : "none", color: on ? C.muted : C.ink,
                     overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.name}</span>
                   {due && (
-                    <span style={{ fontSize: 10, lineHeight: 1.2, fontVariantNumeric: "tabular-nums",
+                    <span style={{ fontSize: 12, lineHeight: 1.2, fontVariantNumeric: "tabular-nums",
                       color: missed ? C.amber : C.muted, whiteSpace: "nowrap" }}>
                       {fmtTime(due)}
                       {(h.reminders?.length || 0) > 0 && <span style={{ opacity: 0.8 }}> · 🔔{h.reminders.length}</span>}
