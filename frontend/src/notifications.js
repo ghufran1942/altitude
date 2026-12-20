@@ -56,6 +56,12 @@ export function currentNotifState() {
 
 const CHANNEL = "habit-reminders";
 
+/* Android 12+: since local-notifications 8.3, schedule() opens the system
+   "Alarms & reminders" screen unless exact alarms are allowed. The app does
+   not declare SCHEDULE_EXACT_ALARM, so that screen could not grant it:
+   schedule inexact alarms outright, as Capacitor 6 did without the permission. */
+const INEXACT = { isExactNotification: false };
+
 export async function scheduleReminders(fires) {
   if (!isNative()) return { scheduled: 0, native: false };
   try {
@@ -70,6 +76,7 @@ export async function scheduleReminders(fires) {
       title: f.title,
       body: f.body || "",
       schedule: { at: f.at, allowWhileIdle: true },
+      ...INEXACT,
       extra: { kind: "habit", habitId: f.habitId, dayKey: f.dayKey },
       ...(isAndroid() ? { channelId: CHANNEL } : {}),
     }));
@@ -128,6 +135,7 @@ export async function fireNotification(title, body) {
             title,
             body: body || "",
             schedule: { at: new Date(Date.now() + 200) },
+            ...INEXACT,
           },
         ],
       });
