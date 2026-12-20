@@ -1,0 +1,5 @@
+# Secrets, data and backups stay on the server.
+.env
+config/
+data/
+backups/
