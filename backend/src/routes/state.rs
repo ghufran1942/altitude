@@ -134,7 +134,7 @@ async fn run_socket(s: AppState, mut socket: WebSocket) -> anyhow::Result<()> {
                 return Ok(());
             }
             change = changes.recv() => match change {
-                Ok(c) if c.user_id == user_id => {
+                Ok(c) if c.concerns(user_id) => {
                     let st = load(&s, user_id).await.map_err(|e| anyhow::anyhow!("{e}"))?;
                     send_json(&mut socket, json!({
                         "type": "state",

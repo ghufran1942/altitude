@@ -24,22 +24,39 @@ export function saveLocal(state) {
 }
 
 /* ---------------- cloud (only when signed in) -------------- */
+
+// The newest state that this tab could not save to the cloud (offline, or a
+// server error), or null, and whose it is. A reconnect sends it first.
+let unsynced = null;
+let unsyncedUser = null;
+let saveSeq = 0;   // number of the last save started
+let failedSeq = 0; // number of the newest save that failed
+// updated_at of the newest cloud copy this tab has seen or written.
+let lastSeen = null;
+
+/** The cloud copy, or null if the account has none yet. Throws if it cannot
+    be loaded: null must never be taken for "no data" after a failure. */
 export async function loadCloud(userId) {
   if (!cloudEnabled || !userId) return null;
-  try {
-    const row = await request("GET", "/state");
-    return row?.data ?? null;
-  } catch (e) {
-    console.error("cloud load failed", e);
-    return null;
-  }
+  const row = await request("GET", "/state");
+  if (row?.updated_at) lastSeen = row.updated_at;
+  return row?.data ?? null;
 }
 
 export async function saveCloud(userId, state) {
   if (!cloudEnabled || !userId) return;
+  const n = ++saveSeq;
   try {
-    await request("PUT", "/state", { data: state, writer_id: writerId });
+    const res = await request("PUT", "/state", { data: state, writer_id: writerId });
+    if (res?.updated_at) lastSeen = res.updated_at;
+    // A newer save than any failed one went through: nothing is pending.
+    if (n > failedSeq) unsynced = null;
   } catch (e) {
+    if (n > failedSeq) {
+      failedSeq = n;
+      unsynced = state;
+      unsyncedUser = userId;
+    }
     console.error("cloud save failed", e);
   }
 }
@@ -76,17 +93,25 @@ export function subscribeCloud(userId, onRemote) {
       }
       if (msg.type === "ready") {
         delay = 1000;
-        // Changes made while the socket was down are not replayed: load them.
-        if (connectedBefore) {
+        if (unsynced && unsyncedUser === userId) {
+          // Edits made here while the cloud was out of reach: they are newer
+          // than the cloud copy, so send them instead of loading it.
+          await saveCloud(userId, unsynced);
+        } else if (connectedBefore) {
+          // Changes made while the socket was down are not replayed: load
+          // them, but only if the cloud copy changed since this tab saw it.
           try {
             const row = await request("GET", "/state");
-            if (row?.data && row.writer_id !== writerId) onRemote(row.data);
+            const changed = row?.updated_at && row.updated_at !== lastSeen;
+            if (row?.updated_at) lastSeen = row.updated_at;
+            if (changed && row.data && row.writer_id !== writerId) onRemote(row.data);
           } catch (e) {
             console.error("cloud reload failed", e);
           }
         }
         connectedBefore = true;
       } else if (msg.type === "state") {
+        if (msg.updated_at) lastSeen = msg.updated_at;
         if (msg.writer_id === writerId) return; // ignore our own echo
         if (msg.data) onRemote(msg.data);
       } else if (msg.type === "expired" || msg.type === "error") {

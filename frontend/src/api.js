@@ -6,8 +6,13 @@
      absent or empty             no backend: local-only mode
 
    The session (access + refresh token) is kept in localStorage. A request
-   that gets 401 refreshes the tokens once and tries again; if the refresh
-   fails, the session ends and onAuthChange listeners get null. */
+   that gets 401 refreshes the tokens once and tries again. If the server
+   refuses the refresh token, the session ends and onAuthChange listeners get
+   null; if the server cannot be reached or fails (5xx), the session stays.
+
+   Tabs share the session through localStorage. The server replaces the
+   refresh token at each refresh, so a tab always takes the newest stored
+   session before it refreshes, and follows the other tabs' changes. */
 
 const base = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const configured = import.meta.env.VITE_API_URL != null && import.meta.env.VITE_API_URL !== "";
@@ -37,6 +42,21 @@ function setSession(next) {
     console.error("session save failed", e);
   }
   listeners.forEach((fn) => fn(next));
+}
+
+/* Another tab changed the stored session: a refresh, a sign-in or a sign-out. */
+function adoptStored() {
+  const stored = readSession();
+  if ((stored?.refresh_token ?? null) === (session?.refresh_token ?? null)) return false;
+  session = stored;
+  listeners.forEach((fn) => fn(stored));
+  return true;
+}
+
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("storage", (e) => {
+    if (e.key === SESSION_KEY || e.key === null) adoptStored();
+  });
 }
 
 export function getSession() {
@@ -89,10 +109,16 @@ async function raw(method, path, body, token) {
 // One refresh at a time: parallel 401s wait for the same refresh.
 let refreshing = null;
 
-/** Swap the refresh token for new tokens. Returns false and signs out if that fails. */
+// Only these answers mean the refresh token itself is no good.
+const REFUSED = new Set([400, 401, 403]);
+
+/** Swap the refresh token for new tokens. Returns false if that fails; signs
+    out only if the server refuses the token. */
 export function refreshSession() {
-  if (!session?.refresh_token) return Promise.resolve(false);
   if (!refreshing) {
+    // Another tab may have refreshed already: its token replaced ours.
+    if (adoptStored()) return Promise.resolve(!!session);
+    if (!session?.refresh_token) return Promise.resolve(false);
     const token = session.refresh_token;
     refreshing = raw("POST", "/auth/refresh", { refresh_token: token })
       .then((next) => {
@@ -100,8 +126,11 @@ export function refreshSession() {
         return true;
       })
       .catch((e) => {
-        // A network error keeps the session, so the app can try again later.
-        if (e.status === 0) return false;
+        // A network error or a server error keeps the session, so the app can
+        // try again later.
+        if (!REFUSED.has(e.status)) return false;
+        // Another tab refreshed while this one was waiting: use its tokens.
+        if (adoptStored()) return !!session;
         setSession(null);
         return false;
       })

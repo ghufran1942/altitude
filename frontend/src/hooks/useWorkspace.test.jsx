@@ -6,7 +6,10 @@ const store = vi.hoisted(() => ({ cloud: null, local: null, cloudSaves: [], loca
 vi.mock("../store.js", () => ({
   loadLocal: () => store.local,
   saveLocal: (s) => store.localSaves.push(s),
-  loadCloud: async () => store.cloud,
+  loadCloud: async () => {
+    if (store.cloud instanceof Error) throw store.cloud;
+    return store.cloud;
+  },
   saveCloud: (_uid, s) => store.cloudSaves.push(s),
   subscribeCloud: (_uid, cb) => { store.push = cb; return () => { store.push = null; }; },
 }));
@@ -44,6 +47,15 @@ describe("useWorkspace", () => {
     expect(store.cloudSaves).toHaveLength(1);
     expect(store.cloudSaves[0]).toMatchObject({ habitLog: {}, demoHabits: false });
     expect(store.cloudSaves[0].nodes[0].title).toBe("Mine");
+  });
+
+  it("a failed cloud load uses this device's copy and does not overwrite the cloud", async () => {
+    store.cloud = new Error("Cannot reach the server.");
+    store.local = { nodes: [node("l", "From device")] };
+    const { result } = await mount("u1");
+    expect(result.current.nodes.map((n) => n.title)).toEqual(["From device"]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(store.cloudSaves).toEqual([]);
   });
 
   it("saves 500 ms after the last change, to the device and the cloud", async () => {

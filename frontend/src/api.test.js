@@ -130,6 +130,40 @@ describe("api", () => {
     expect(api.getSession().refresh_token).toBe("refresh-1");
   });
 
+  it("keeps the session when the refresh gets a server error", async () => {
+    const api = await load("https://api.test", session(1));
+    scriptFetch(reply(401, { error: "x" }), reply(503, { error: "the server is a read-only standby" }));
+    await expect(api.request("GET", "/state")).rejects.toThrow();
+    expect(api.getSession().refresh_token).toBe("refresh-1");
+    expect(JSON.parse(localStorage.getItem("altitude-session")).refresh_token).toBe("refresh-1");
+  });
+
+  it("uses the tokens another tab refreshed instead of its own old ones", async () => {
+    const api = await load("https://api.test", session(1));
+    // Another tab refreshed: the stored session is newer than this tab's.
+    localStorage.setItem("altitude-session", JSON.stringify(session(2)));
+    scriptFetch(reply(401, { error: "x" }), reply(200, { ok: 1 }));
+    expect(await api.request("GET", "/state")).toEqual({ ok: 1 });
+    expect(calls.map((c) => c.url)).toEqual(["https://api.test/api/state", "https://api.test/api/state"]);
+    expect(calls[1].auth).toBe("Bearer access-2");
+    expect(api.getSession().refresh_token).toBe("refresh-2");
+  });
+
+  it("does not sign out when another tab refreshed during its own refresh", async () => {
+    const api = await load("https://api.test", session(1));
+    globalThis.fetch = vi.fn(async (url) => {
+      if (url.endsWith("/auth/refresh")) {
+        // The other tab won the race: R1 is gone, R2 is stored.
+        localStorage.setItem("altitude-session", JSON.stringify(session(2)));
+        return reply(401, { error: "not signed in" });
+      }
+      return reply(200, { ok: 1 });
+    });
+    expect(await api.refreshSession()).toBe(true);
+    expect(api.getSession().access_token).toBe("access-2");
+    expect(localStorage.getItem("altitude-session")).not.toBe(null);
+  });
+
   it("signs out locally even if the server is down", async () => {
     const api = await load("https://api.test", session(1));
     scriptFetch("network-error");

@@ -155,3 +155,52 @@ async fn imports_users_and_data_and_is_safe_to_repeat() {
     app.cleanup().await;
     source_guard.drop_db(source).await;
 }
+
+/// A user that is not copied (no email, or the email already has another id
+/// here) must not abort the import: that user's rows are left out, the rest
+/// is copied.
+#[tokio::test]
+async fn skips_the_rows_of_users_it_cannot_copy() {
+    const ANON: &str = "33333333-3333-3333-3333-333333333333";
+    const TAKEN: &str = "44444444-4444-4444-4444-444444444444";
+    let (source, source_guard) = new_database(&superuser_url()).await;
+    fake_supabase(&source).await;
+    seed(&source).await;
+    sqlx::raw_sql(&format!(
+        "insert into auth.users (id, email, encrypted_password) values
+           ('{ANON}', null, null),
+           ('{TAKEN}', 'taken@example.com', null);
+         insert into public.app_state (user_id, data) values
+           ('{ANON}', '{{\"anon\": true}}'),
+           ('{TAKEN}', '{{\"taken\": true}}');
+         insert into public.accounts (user_id, name) values ('{ANON}', 'Anon');"
+    ))
+    .execute(&source)
+    .await
+    .unwrap();
+
+    let app = spawn().await;
+    // The email is already in use here, under another id.
+    app.signup("taken@example.com", "password-1").await;
+
+    let report = import_supabase(&source, &app.pool).await.unwrap();
+    let row = |name| report.iter().find(|r| r.table == name).unwrap();
+    assert_eq!((row("users").read, row("users").inserted), (3, 2));
+    assert_eq!((row("accounts").read, row("accounts").inserted), (3, 2));
+    assert_eq!((row("app_state").read, row("app_state").inserted), (3, 1));
+
+    let (st, session) = app.login("owner@example.com", "old-password-1").await;
+    assert_eq!(st, StatusCode::OK, "{session}");
+    assert_eq!(
+        app.get("/api/state", &token(&session)).await.1["data"],
+        json!({"nodes": [1, 2]})
+    );
+    let (_, taken) = app.login("taken@example.com", "password-1").await;
+    assert_eq!(
+        app.get("/api/state", &token(&taken)).await.1["data"],
+        serde_json::Value::Null
+    );
+
+    app.cleanup().await;
+    source_guard.drop_db(source).await;
+}

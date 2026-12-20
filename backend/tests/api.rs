@@ -297,6 +297,43 @@ async fn websocket_pushes_changes_to_other_devices() {
     app.cleanup().await;
 }
 
+/// Notifications sent while the backend's LISTEN connection is down are lost.
+/// After it connects again, every open socket gets its user's current state.
+#[tokio::test]
+async fn websocket_resyncs_after_the_listener_reconnects() {
+    let app = spawn().await;
+    let a = token(&app.signup("a@example.com", "password-1").await);
+    app.put(
+        "/api/state",
+        &a,
+        json!({"data": {"v": 1}, "writer_id": "a-2"}),
+    )
+    .await;
+    let ws_url = format!("{}/api/state/ws", app.base.replace("http://", "ws://"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    ws.send(Message::text(
+        json!({"type": "auth", "token": a}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "ready");
+
+    // Cut the listener's connection, as a database restart would.
+    let cut: i64 = sqlx::query_scalar(
+        "select count(pg_terminate_backend(pid)) from pg_stat_activity
+         where datname = current_database() and query ilike 'listen%'",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(cut, 1);
+
+    let m = next_json(&mut ws).await;
+    assert_eq!(m["type"], "state");
+    assert_eq!(m["data"], json!({"v": 1}));
+    app.cleanup().await;
+}
+
 #[tokio::test]
 async fn websocket_closes_when_token_expires() {
     let mut cfg = Config::for_tests();

@@ -183,6 +183,11 @@ pub async fn login(
                 .await?;
         }
     }
+    // Refresh tokens of devices that never came back: remove the expired ones.
+    sqlx::query("delete from sessions where user_id = $1 and expires_at <= now()")
+        .bind(row.id)
+        .execute(&s.pool)
+        .await?;
     let user = UserOut {
         id: row.id,
         email: row.email,

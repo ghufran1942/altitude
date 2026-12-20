@@ -12,6 +12,10 @@
 //! * `public.app_state`, `accounts`, `envelopes`, `transactions`,
 //!   `allocations`, `paychecks` → the tables with the same names.
 //!
+//! A user with no email, or whose email already belongs to another id in
+//! the target, is not copied, and neither are that user's rows: the report
+//! shows them as read but not inserted.
+//!
 //! The copy runs in one transaction on the target: it applies fully or not
 //! at all. Rows whose primary key already exists are skipped, so running it
 //! again is safe and copies only new rows. The source is only read.
@@ -106,9 +110,19 @@ pub async fn import_supabase(source: &PgPool, target: &PgPool) -> anyhow::Result
     for (t, rows) in TABLES.iter().zip(data) {
         let read = rows.as_array().map_or(0, Vec::len);
         // The target table's row type maps the JSON keys to typed columns.
+        // A user can be left out: no email (anonymous or phone sign-in), or
+        // the email already belongs to another id here. Rows of such a user
+        // would break the foreign key and abort the whole copy, so only rows
+        // of users that exist in the target are copied.
+        let only_known_users = if t.name == "users" {
+            ""
+        } else {
+            "where r.user_id in (select id from users)"
+        };
         let sql = format!(
             "insert into {name} ({cols})
-             select {cols} from jsonb_populate_recordset(null::{name}, $1::jsonb)
+             select {cols} from jsonb_populate_recordset(null::{name}, $1::jsonb) r
+             {only_known_users}
              on conflict do nothing",
             name = t.name,
             cols = t.columns,

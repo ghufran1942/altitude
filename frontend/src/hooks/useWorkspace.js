@@ -78,11 +78,20 @@ export function useWorkspace(userId, { onHydrate, onHistoryJump } = {}) {
       setLoaded(false);
       let initial = loadLocal();
       if (userId) {
-        const cloud = await loadCloud(userId);
+        let cloud = null;
+        let failed = false;
+        try {
+          cloud = await loadCloud(userId);
+        } catch (e) {
+          // Work from this device's copy, but never seed the cloud with it:
+          // the account may hold newer data that could not be read.
+          console.error("cloud load failed", e);
+          failed = true;
+        }
         if (cloud) initial = cloud;
         // Seed a new account from local data — but never carry demo history
         // into the cloud, or a first sign-in would pollute the real account.
-        else if (initial) saveCloud(userId, initial.demoHabits ? { ...initial, habitLog: {}, demoHabits: false } : initial);
+        else if (initial && !failed) saveCloud(userId, initial.demoHabits ? { ...initial, habitLog: {}, demoHabits: false } : initial);
       }
       if (cancelled) return;
       hydrate(initial);

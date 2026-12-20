@@ -137,6 +137,15 @@ describe("timer", () => {
     expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
   });
 
+  it("Space presses a focused button and does nothing in a dialog", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Menu" }));
+    await user.click(screen.getByRole("button", { name: "Stats" }));
+    expect(screen.getByRole("dialog", { name: "Focus stats" })).toHaveFocus();
+    await user.keyboard(" ");
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+  });
+
   it("skip moves to a short break", async () => {
     const user = await renderApp();
     await user.click(screen.getByRole("button", { name: "Skip" }));
