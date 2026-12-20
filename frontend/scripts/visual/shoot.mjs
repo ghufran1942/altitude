@@ -33,15 +33,18 @@ const state = (extra = {}) => ({
   ...extra,
 });
 
+const menu = (p) => p.getByRole("button", { name: "Menu" }).click();
+
 // [name, viewport, saved state, steps]
 const scenarios = [
   ["desktop-light", { width: 1280, height: 900 }, state(), []],
   ["desktop-dark", { width: 1280, height: 900 }, state({ dark: true }), []],
   ["desktop-row-menu", { width: 1280, height: 900 }, state(), [(p) => p.locator('[data-node-id="t2"] >> text=⋯').click()]],
-  ["desktop-settings", { width: 1280, height: 900 }, state(), [(p) => p.getByRole("button", { name: "Timer settings" }).click()]],
+  ["desktop-settings", { width: 1280, height: 900 }, state(), [menu, (p) => p.getByRole("button", { name: "Timer settings" }).click()]],
   ["desktop-deadlines", { width: 1280, height: 900 }, state({ dark: true }), [(p) => p.getByRole("button", { name: /^Deadlines/ }).click()]],
-  ["desktop-log", { width: 1280, height: 900 }, state(), [(p) => p.getByRole("button", { name: /^Distraction log/ }).click()]],
-  ["desktop-stats", { width: 1280, height: 900 }, state(), [(p) => p.getByRole("button", { name: "Stats" }).click()]],
+  ["desktop-log", { width: 1280, height: 900 }, state(), [menu, (p) => p.getByRole("button", { name: /^Distraction log/ }).click()]],
+  ["desktop-stats", { width: 1280, height: 900 }, state(), [menu, (p) => p.getByRole("button", { name: "Stats" }).click()]],
+  ["desktop-menu", { width: 1280, height: 900 }, state(), [menu]],
   ["desktop-habit-dialog", { width: 1280, height: 900 }, state(), [(p) => p.getByRole("button", { name: "Edit habits" }).click()]],
   ["desktop-prayer-dialog", { width: 1280, height: 900 }, state({ dark: true }), [(p) => p.getByRole("button", { name: /^Prayer times/ }).click()]],
   ["desktop-since", { width: 1280, height: 900 }, state(), [(p) => p.getByRole("button", { name: "Since" }).click()]],
@@ -91,6 +94,8 @@ for (const [name, viewport, saved, steps] of scenarios) {
     "600 16px Archivo", "700 16px Archivo", "800 16px Archivo",
   ].map((f) => document.fonts.load(f))));
   await page.waitForFunction(() => document.fonts.status === "loaded");
+  // Back to the top: a full-page shot draws the sticky header at the scroll position.
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(300);
   // Toasts are hidden: they are fixed to the window (so they move with the
   // scroll position) and close themselves after 10 s.
