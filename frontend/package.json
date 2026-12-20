@@ -9,13 +9,14 @@
     "build": "vite build",
     "preview": "vite preview --host",
     "assets": "capacitor-assets generate --iconBackgroundColor '#0F7C66' --iconBackgroundColorDark '#101820' --splashBackgroundColor '#0E5C4E' --splashBackgroundColorDark '#101820'",
-    "cap:add:ios": "npm run build && npx cap add ios && npx cap sync ios",
-    "cap:add:android": "npm run build && npx cap add android && npx cap sync android",
-    "cap:sync": "npm run build && npx cap sync",
-    "cap:ios": "npx cap open ios",
-    "cap:android": "npx cap open android",
+    "cap:add:ios": "scripts/node24.sh sh -c 'npm run build && npx cap add ios && npx cap sync ios'",
+    "cap:add:android": "scripts/node24.sh sh -c 'npm run build && npx cap add android && npx cap sync android'",
+    "cap:sync": "scripts/node24.sh sh -c 'npm run build && npx cap sync'",
+    "cap:ios": "open ios/App/App.xcodeproj",
+    "cap:android": "open -a 'Android Studio' android",
     "test": "vitest run",
-    "test:visual": "scripts/visual/run.sh"
+    "test:visual": "scripts/visual/run.sh",
+    "cap": "scripts/node24.sh npx cap"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
