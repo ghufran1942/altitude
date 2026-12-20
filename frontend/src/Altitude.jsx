@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { cloudEnabled, getSession, onAuthChange, signOut as apiSignOut } from "./api.js";
 import { cancelAllReminders, currentNotifState, ensureChannel, fireNotification, isNative,
   requestNotifPermission, scheduleReminders } from "./notifications.js";
-import { loadCloud, loadLocal, saveCloud, saveLocal, subscribeCloud } from "./store.js";
 import Auth from "./Auth.jsx";
 import { Heatmap } from "./components/Heatmap.jsx";
 import { Modal } from "./components/Modal.jsx";
@@ -30,6 +29,7 @@ import { useOutsideClick } from "./hooks/useOutsideClick.js";
 import { useTimer } from "./hooks/useTimer.js";
 import { useToasts } from "./hooks/useToasts.js";
 import { useViewport } from "./hooks/useViewport.js";
+import { useWorkspace } from "./hooks/useWorkspace.js";
 import { fonts, palettes, themeFor, themeVars } from "./theme/tokens.js";
 
 /* ============================================================
@@ -79,27 +79,18 @@ export default function Root() {
 }
 
 export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSignOut, onGoOnline }) {
-  const [loaded, setLoaded] = useState(false);
-  const [dark, setDark] = useState(false);
-
-  const [nodes, setNodes] = useState([]);
-  const [sessions, setSessions] = useState([]);
-  const [completions, setCompletions] = useState([]);
-  const [distractions, setDistractions] = useState([]);
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
-  const [activeTaskId, setActiveTaskId] = useState(null);
-  const [reminded, setReminded] = useState({}); // {nodeId: 'soon'|'overdue'}
-
-  const [habits, setHabits] = useState([]);
-  const [habitLog, setHabitLog] = useState({}); // { "2026-03-10": { habitId: true } }
-  const [demoHabits, setDemoHabits] = useState(false); // habitLog is invented, not real
-  const [prayer, setPrayer] = useState(DEFAULT_PRAYER); // approximate location + method
-  const [firedReminders, setFiredReminders] = useState({}); // "habit|reminder|day": true
-  const [sinceItems, setSinceItems] = useState([]);
-  const [sinceLog, setSinceLog] = useState({}); // { itemId: ["2026-07-01", ...] }
+  const setRemainingRef = useRef(null); // hydrate sets the focus length; the timer comes later
+  const ws = useWorkspace(userId, {
+    onHydrate: (s) => setRemainingRef.current((s?.settings?.work || DEFAULT_SETTINGS.work) * 60),
+    onHistoryJump: () => setEditingId(null),
+  });
+  const { loaded, dark, setDark, nodes, setNodes, sessions, setSessions, completions, setCompletions,
+    distractions, setDistractions, settings, setSettings, activeTaskId, setActiveTaskId,
+    reminded, setReminded, habits, setHabits, habitLog, setHabitLog, demoHabits, setDemoHabits,
+    prayer, setPrayer, firedReminders, setFiredReminders, sinceItems, setSinceItems, sinceLog,
+    setSinceLog, snapshot, undo, redo } = ws;
 
   const [focusId, setFocusId] = useState(null);
-
 
   const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * QUOTES.length));
 
@@ -115,9 +106,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   // the live drag is mirrored in a ref: pointerup must not read stale state
   const drag = useRef({ id: null, drop: null, spring: null, springId: null });
 
-  // undo/redo: each entry is the tree plus the completion log, which move together
-  const [undoStack, setUndoStack] = useState([]);
-  const [redoStack, setRedoStack] = useState([]);
 
   const [editingId, setEditingId] = useState(null);
   const [editSeq, setEditSeq] = useState(0); // bumped to pull focus back after a structural edit
@@ -146,86 +134,10 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   const distractRef = useRef(null);
   const addRef = useRef(null);
-  const saveTimer = useRef(null);
-  const setRemainingRef = useRef(null); // hydrate sets the focus length; the timer comes later
-  const suppressSave = useRef(false); // skip the save that a remote hydrate triggers
   const nodesRef = useRef(nodes);
   const remindedRef = useRef(reminded);
   useEffect(() => { nodesRef.current = nodes; }, [nodes]);
   useEffect(() => { remindedRef.current = reminded; }, [reminded]);
-
-  /* ---------- hydrate / serialize the whole app state ---------- */
-  const hydrate = useCallback((s) => {
-    // rollUp on load reconciles older saves, where parents carried their own
-    // independent done flag, with the new "done iff all children are done" rule
-    setNodes(rollUp(migrateNodes(s?.nodes?.length ? s.nodes : seedNodes())));
-    setSessions(s?.sessions || []);
-    setCompletions(s?.completions || []);
-    setDistractions(s?.distractions || []);
-    setSettings({ ...DEFAULT_SETTINGS, ...(s?.settings || {}) });
-    setActiveTaskId(s?.activeTaskId || null);
-    setReminded(s?.reminded || {});
-    setHabits(s?.habits?.length ? s.habits : seedHabits());
-    setHabitLog(s?.habitLog || {});
-    setDemoHabits(!!s?.demoHabits);
-    setPrayer({ ...DEFAULT_PRAYER, ...(s?.prayer || {}) });
-    setFiredReminders(pruneFired(s?.firedReminders || {}));
-    setSinceItems(s?.sinceItems || []);
-    setSinceLog(s?.sinceLog || {});
-    setDark(!!s?.dark);
-    setRemainingRef.current((s?.settings?.work || DEFAULT_SETTINGS.work) * 60);
-  }, []);
-
-  const serialize = useCallback(
-    () => ({ nodes, sessions, completions, distractions, settings, activeTaskId, reminded, dark,
-      habits, habitLog, demoHabits, prayer, firedReminders, sinceItems, sinceLog }),
-    [nodes, sessions, completions, distractions, settings, activeTaskId, reminded, dark, habits,
-      habitLog, demoHabits, prayer, firedReminders, sinceItems, sinceLog]
-  );
-
-  /* ---------- load: prefer cloud, fall back to local ---------- */
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoaded(false);
-      let initial = loadLocal();
-      if (userId) {
-        const cloud = await loadCloud(userId);
-        if (cloud) initial = cloud;
-        // Seed a new account from local data — but never carry demo history
-        // into the cloud, or a first sign-in would pollute the real account.
-        else if (initial) saveCloud(userId, initial.demoHabits ? { ...initial, habitLog: {}, demoHabits: false } : initial);
-      }
-      if (cancelled) return;
-      hydrate(initial);
-      suppressSave.current = true; // the hydrate above shouldn't trigger a write-back
-      setLoaded(true);
-    })();
-    return () => { cancelled = true; };
-  }, [userId, hydrate]);
-
-  /* ---------- debounced save: local always, cloud when signed in ---------- */
-  useEffect(() => {
-    if (!loaded) return;
-    if (suppressSave.current) { suppressSave.current = false; return; }
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      const s = serialize();
-      saveLocal(s);
-      if (userId) saveCloud(userId, s);
-    }, 500);
-    return () => clearTimeout(saveTimer.current);
-  }, [nodes, sessions, completions, distractions, settings, activeTaskId, reminded, dark, habits,
-    habitLog, demoHabits, prayer, firedReminders, sinceItems, sinceLog, loaded, userId, serialize]);
-  /* ---------- realtime: apply edits made on other devices ---------- */
-  useEffect(() => {
-    if (!userId) return;
-    const unsub = subscribeCloud(userId, (remote) => {
-      suppressSave.current = true;
-      hydrate(remote);
-    });
-    return unsub;
-  }, [userId, hydrate]);
 
   /* ---------- page background follows theme ---------- */
   useEffect(() => {
@@ -300,47 +212,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
     return set;
   }, [nodes]);
 
-  /* ---------- undo ---------- */
-  // Snapshot before a change, never after. Expand/collapse and zoom are view
-  // state, so they deliberately don't land on the stack.
-  const snapshot = useCallback(
-    (label) => {
-      setUndoStack((s) => [...s.slice(-49), { nodes, completions, habits, habitLog, demoHabits, sinceItems, sinceLog, label }]);
-      setRedoStack([]);
-    },
-    [nodes, completions, habits, habitLog, demoHabits, sinceItems, sinceLog]
-  );
-  function undo() {
-    if (!undoStack.length) return;
-    const prev = undoStack[undoStack.length - 1];
-    setRedoStack((r) => [...r, { nodes, completions, habits, habitLog, demoHabits, sinceItems, sinceLog, label: prev.label }]);
-    setNodes(prev.nodes);
-    setCompletions(prev.completions);
-    setHabits(prev.habits);
-    setHabitLog(prev.habitLog);
-    setDemoHabits(!!prev.demoHabits);
-    setSinceItems(prev.sinceItems || []);
-    setSinceLog(prev.sinceLog || {});
-    setUndoStack((s) => s.slice(0, -1));
-    setEditingId(null);
-  }
-  function redo() {
-    if (!redoStack.length) return;
-    const next = redoStack[redoStack.length - 1];
-    setUndoStack((s) => [...s.slice(-49), { nodes, completions, habits, habitLog, demoHabits, sinceItems, sinceLog, label: next.label }]);
-    setNodes(next.nodes);
-    setCompletions(next.completions);
-    setHabits(next.habits);
-    setHabitLog(next.habitLog);
-    setDemoHabits(!!next.demoHabits);
-    setSinceItems(next.sinceItems || []);
-    setSinceLog(next.sinceLog || {});
-    setRedoStack((r) => r.slice(0, -1));
-    setEditingId(null);
-  }
-  // kept in a ref so the global key handler doesn't need to re-subscribe every render
-  const history = useRef({});
-  history.current = { undo, redo };
 
   function addNodes(parentId, titles, type = "item") {
     const clean = titles.map((t) => t.trim()).filter(Boolean);
@@ -724,7 +595,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   /* ---------- keyboard ---------- */
   const keys = useRef({});
-  keys.current = { toggleTimer: timer.toggle, zoomOut };
+  keys.current = { toggleTimer: timer.toggle, zoomOut, undo, redo };
   useEffect(() => {
     function onKey(e) {
       const mod = e.metaKey || e.ctrlKey;
@@ -733,7 +604,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         const t = document.activeElement?.tagName;
         if (t === "INPUT" || t === "TEXTAREA") return;
         e.preventDefault();
-        e.shiftKey ? history.current.redo() : history.current.undo();
+        e.shiftKey ? keys.current.redo() : keys.current.undo();
         return;
       }
       const tag = document.activeElement?.tagName;
@@ -984,13 +855,13 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
               </button>
             )}
             <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-              {undoStack.length > 0 && (
+              {ws.undoLabel && (
                 <button onClick={undo} title="Undo (⌘Z)"
                   className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>
-                  ↶ Undo {undoStack[undoStack.length - 1].label}
+                  ↶ Undo {ws.undoLabel}
                 </button>
               )}
-              {redoStack.length > 0 && (
+              {ws.canRedo && (
                 <button onClick={redo} title="Redo (⇧⌘Z)"
                   className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>↷</button>
               )}
