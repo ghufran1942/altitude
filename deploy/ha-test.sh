@@ -54,12 +54,15 @@ BACKUP_DIR=$tmp/cloud-backups
 TAG=hatest
 ENV
 
+# Made here, so they belong to this user and not to root.
+mkdir -p "$tmp/main-backups" "$tmp/cloud-backups"
+
 main() { docker compose --progress quiet -p altitude-hatest-main -f "$here/compose.yml" --env-file "$tmp/main.env" "$@"; }
 cloud() { docker compose --progress quiet -p altitude-hatest-cloud -f "$here/compose.standby.yml" --env-file "$tmp/cloud.env" "$@"; }
 cleanup() {
   cloud down -v --remove-orphans >/dev/null 2>&1 || true
   main down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf "$tmp"
+  rm -rf "$tmp" || true
 }
 trap cleanup EXIT
 

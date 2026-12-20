@@ -61,6 +61,8 @@ The native apps need HTTPS. Set their `VITE_API_URL` to the public HTTPS address
 
 Each server runs a `backup` service. It writes a `pg_dump` file every 24 hours to `BACKUP_DIR` (default `deploy/backups/`) and deletes files older than `BACKUP_KEEP_DAYS` (default 14). The files on the cloud server are your off-site copy.
 
+Make the folder yourself before the first start (`mkdir -p deploy/backups`). Each dump gets the owner of the folder. If Docker makes the folder, it belongs to root.
+
 To restore a dump into an empty database:
 
 ```bash
