@@ -32,6 +32,12 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
 
       - name: Check (t1)
         run: |
@@ -53,10 +59,20 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
 
-      - name: Dependency audit
+      - name: Dependency audit (frontend)
         working-directory: frontend
         run: npm audit --audit-level=high --omit=dev
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Dependency audit (backend)
+        working-directory: backend
+        run: cargo audit
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
@@ -77,6 +93,12 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
 
       - name: Check each step (t0)
         env:
@@ -110,9 +132,16 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: frontend
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
 
       - name: Scheduled (t3)
         working-directory: frontend
         run: |
           npm audit --audit-level=moderate
+          cargo install cargo-audit --locked -q && (cd ../backend && cargo audit)
           echo "t3: no slow tests exist yet"

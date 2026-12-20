@@ -4,7 +4,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-docker exec altitude-sandbox pg_isready -q -h 127.0.0.1 2>/dev/null || "$root/sandbox/run.sh" >/dev/null
+"$root/sandbox/run.sh" >/dev/null
 
 db="schema_test_$$"
 q() { docker exec -i -e PGPASSWORD=altitude altitude-sandbox \

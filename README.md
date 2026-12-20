@@ -154,9 +154,11 @@ frontend/                React app (Vite, PWA, Capacitor). Run all npm commands 
     lib/                 reminders, prayer times, budget logic
   public/icons/          PWA icons
   resources/             1024 icon + splash sources for capacitor-assets
-backend/                 Rust API (Axum + sqlx) — in progress
+backend/                 Rust API (Axum + sqlx): auth, workspace sync, budget, Supabase import
 database/
+  migrations/            the v2 schema; the backend applies it at start
   legacy-supabase/       the v1 Supabase schema, kept as the source for the data migration
+sandbox/                 Ubuntu + PostgreSQL 16 in Docker, for tests
 ```
 
 ## Reset your data

@@ -1,0 +1,680 @@
+//! Budget: accounts, envelopes, transactions and the paycheck template.
+//!
+//! Every query is limited to the signed-in user (`user_id = $1`). The
+//! composite foreign keys in the schema also stop a row from pointing at
+//! another user's account or envelope: such a request gets 400.
+//!
+//! Update bodies are partial. A field that is absent keeps its value. For a
+//! column that can be null, an explicit `null` clears it.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::{DateTime, Months, NaiveDate, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::AppState;
+
+/// Absent field: `None`. Field set to null: `Some(None)`.
+fn nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+const IMPORT_MAX_ROWS: usize = 1000;
+const HASHES_MAX: usize = 5000;
+
+/* ---------------- accounts ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Account {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub on_budget: bool,
+    pub archived: bool,
+    pub sort_order: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct NewAccount {
+    pub name: String,
+    pub kind: Option<String>,
+    pub on_budget: Option<bool>,
+    pub archived: Option<bool>,
+    pub sort_order: Option<i32>,
+}
+
+#[derive(Deserialize)]
+pub struct AccountPatch {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub on_budget: Option<bool>,
+    pub archived: Option<bool>,
+    pub sort_order: Option<i32>,
+}
+
+pub async fn list_accounts(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<Account>>> {
+    let rows =
+        sqlx::query_as("select * from accounts where user_id = $1 order by sort_order, created_at")
+            .bind(u.id)
+            .fetch_all(&s.pool)
+            .await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_account(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(a): Json<NewAccount>,
+) -> ApiResult<(StatusCode, Json<Account>)> {
+    let row = sqlx::query_as(
+        "insert into accounts (user_id, name, kind, on_budget, archived, sort_order)
+         values ($1, $2, coalesce($3, 'checking'), coalesce($4, true), coalesce($5, false), coalesce($6, 0))
+         returning *",
+    )
+    .bind(u.id)
+    .bind(a.name)
+    .bind(a.kind)
+    .bind(a.on_budget)
+    .bind(a.archived)
+    .bind(a.sort_order)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+pub async fn update_account(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<AccountPatch>,
+) -> ApiResult<Json<Account>> {
+    let row = sqlx::query_as(
+        "update accounts set
+           name = coalesce($3, name),
+           kind = coalesce($4, kind),
+           on_budget = coalesce($5, on_budget),
+           archived = coalesce($6, archived),
+           sort_order = coalesce($7, sort_order)
+         where user_id = $1 and id = $2
+         returning *",
+    )
+    .bind(u.id)
+    .bind(id)
+    .bind(p.name)
+    .bind(p.kind)
+    .bind(p.on_budget)
+    .bind(p.archived)
+    .bind(p.sort_order)
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(row))
+}
+
+/// Remove every transaction booked on one account, so a bad import can be
+/// done again. Transfers from other accounts that point at it stay.
+pub async fn delete_account_transactions(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let n = sqlx::query("delete from transactions where user_id = $1 and account_id = $2")
+        .bind(u.id)
+        .bind(id)
+        .execute(&s.pool)
+        .await?
+        .rows_affected();
+    Ok(Json(json!({ "deleted": n })))
+}
+
+/* ---------------- envelopes ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Envelope {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub icon: Option<String>,
+    pub kind: String,
+    pub linked_account_id: Option<Uuid>,
+    pub sort_order: i32,
+    pub archived: bool,
+    pub limit_cents: Option<i64>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct NewEnvelope {
+    pub name: String,
+    pub icon: Option<String>,
+    pub kind: Option<String>,
+    pub linked_account_id: Option<Uuid>,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+    pub limit_cents: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct EnvelopePatch {
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub icon: Option<Option<String>>,
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub linked_account_id: Option<Option<Uuid>>,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub limit_cents: Option<Option<i64>>,
+}
+
+pub async fn list_envelopes(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<Envelope>>> {
+    let rows = sqlx::query_as(
+        "select * from envelopes where user_id = $1 order by sort_order, created_at",
+    )
+    .bind(u.id)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_envelope(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(e): Json<NewEnvelope>,
+) -> ApiResult<(StatusCode, Json<Envelope>)> {
+    let row = sqlx::query_as(
+        "insert into envelopes (user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents)
+         values ($1, $2, $3, coalesce($4, 'normal'), $5, coalesce($6, 0), coalesce($7, false), $8)
+         returning *",
+    )
+    .bind(u.id)
+    .bind(e.name)
+    .bind(e.icon)
+    .bind(e.kind)
+    .bind(e.linked_account_id)
+    .bind(e.sort_order)
+    .bind(e.archived)
+    .bind(e.limit_cents)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+pub async fn update_envelope(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<EnvelopePatch>,
+) -> ApiResult<Json<Envelope>> {
+    let row = sqlx::query_as(
+        "update envelopes set
+           name = coalesce($3, name),
+           icon = case when $4 then $5 else icon end,
+           kind = coalesce($6, kind),
+           linked_account_id = case when $7 then $8 else linked_account_id end,
+           sort_order = coalesce($9, sort_order),
+           archived = coalesce($10, archived),
+           limit_cents = case when $11 then $12 else limit_cents end
+         where user_id = $1 and id = $2
+         returning *",
+    )
+    .bind(u.id)
+    .bind(id)
+    .bind(p.name)
+    .bind(p.icon.is_some())
+    .bind(p.icon.flatten())
+    .bind(p.kind)
+    .bind(p.linked_account_id.is_some())
+    .bind(p.linked_account_id.flatten())
+    .bind(p.sort_order)
+    .bind(p.archived)
+    .bind(p.limit_cents.is_some())
+    .bind(p.limit_cents.flatten())
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(row))
+}
+
+/* ---------------- transactions ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Transaction {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub account_id: Uuid,
+    pub date: NaiveDate,
+    pub amount_cents: i64,
+    pub payee: Option<String>,
+    pub note: Option<String>,
+    pub envelope_id: Option<Uuid>,
+    pub transfer_account_id: Option<Uuid>,
+    pub kind: String,
+    pub cleared: bool,
+    pub import_hash: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct NewTransaction {
+    pub account_id: Uuid,
+    pub date: NaiveDate,
+    pub amount_cents: i64,
+    pub payee: Option<String>,
+    pub note: Option<String>,
+    pub envelope_id: Option<Uuid>,
+    pub transfer_account_id: Option<Uuid>,
+    pub kind: Option<String>,
+    pub cleared: Option<bool>,
+    pub import_hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct TransactionPatch {
+    pub account_id: Option<Uuid>,
+    pub date: Option<NaiveDate>,
+    pub amount_cents: Option<i64>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub payee: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub note: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub envelope_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub transfer_account_id: Option<Option<Uuid>>,
+    pub kind: Option<String>,
+    pub cleared: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub import_hash: Option<Option<String>>,
+}
+
+/// Exactly one filter:
+/// * `month=YYYY-MM`: the transactions in that month, newest first.
+/// * `kind=starting`: every starting-balance row.
+/// * `account_id=<uuid>&through=YYYY-MM-DD`: every row that moves the
+///   account on or before the date, both ends of a transfer included.
+#[derive(Deserialize)]
+pub struct TransactionFilter {
+    pub month: Option<String>,
+    pub kind: Option<String>,
+    pub account_id: Option<Uuid>,
+    pub through: Option<NaiveDate>,
+}
+
+fn month_range(month: &str) -> ApiResult<(NaiveDate, NaiveDate)> {
+    let bad = || ApiError::BadRequest("month must be YYYY-MM".into());
+    if month.len() != 7 {
+        return Err(bad());
+    }
+    let start = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").map_err(|_| bad())?;
+    let end = start.checked_add_months(Months::new(1)).ok_or_else(bad)?;
+    Ok((start, end))
+}
+
+pub async fn list_transactions(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Query(f): Query<TransactionFilter>,
+) -> ApiResult<Json<Vec<Transaction>>> {
+    let rows = match f {
+        TransactionFilter {
+            month: Some(m),
+            kind: None,
+            account_id: None,
+            through: None,
+        } => {
+            let (start, end) = month_range(&m)?;
+            sqlx::query_as(
+                "select * from transactions
+                 where user_id = $1 and date >= $2 and date < $3
+                 order by date desc, created_at desc",
+            )
+            .bind(u.id)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&s.pool)
+            .await?
+        }
+        TransactionFilter {
+            month: None,
+            kind: Some(k),
+            account_id: None,
+            through: None,
+        } if k == "starting" => {
+            sqlx::query_as("select * from transactions where user_id = $1 and kind = 'starting'")
+                .bind(u.id)
+                .fetch_all(&s.pool)
+                .await?
+        }
+        TransactionFilter {
+            month: None,
+            kind: None,
+            account_id: Some(a),
+            through: Some(d),
+        } => {
+            sqlx::query_as(
+                "select * from transactions
+                 where user_id = $1 and date <= $3
+                   and (account_id = $2 or transfer_account_id = $2)",
+            )
+            .bind(u.id)
+            .bind(a)
+            .bind(d)
+            .fetch_all(&s.pool)
+            .await?
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "give month, or kind=starting, or account_id and through".into(),
+            ))
+        }
+    };
+    Ok(Json(rows))
+}
+
+const INSERT_TRANSACTION: &str = "insert into transactions
+       (user_id, account_id, date, amount_cents, payee, note, envelope_id,
+        transfer_account_id, kind, cleared, import_hash)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, 'normal'), coalesce($10, false), $11)";
+
+fn bind_new<'q>(
+    q: sqlx::query::QueryAs<'q, sqlx::Postgres, Transaction, sqlx::postgres::PgArguments>,
+    user: Uuid,
+    t: NewTransaction,
+) -> sqlx::query::QueryAs<'q, sqlx::Postgres, Transaction, sqlx::postgres::PgArguments> {
+    q.bind(user)
+        .bind(t.account_id)
+        .bind(t.date)
+        .bind(t.amount_cents)
+        .bind(t.payee)
+        .bind(t.note)
+        .bind(t.envelope_id)
+        .bind(t.transfer_account_id)
+        .bind(t.kind)
+        .bind(t.cleared)
+        .bind(t.import_hash)
+}
+
+pub async fn create_transaction(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(t): Json<NewTransaction>,
+) -> ApiResult<(StatusCode, Json<Transaction>)> {
+    let sql = format!("{INSERT_TRANSACTION} returning *");
+    let row = bind_new(sqlx::query_as(&sql), u.id, t)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+pub async fn update_transaction(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<TransactionPatch>,
+) -> ApiResult<Json<Transaction>> {
+    let row = sqlx::query_as(
+        "update transactions set
+           account_id = coalesce($3, account_id),
+           date = coalesce($4, date),
+           amount_cents = coalesce($5, amount_cents),
+           payee = case when $6 then $7 else payee end,
+           note = case when $8 then $9 else note end,
+           envelope_id = case when $10 then $11 else envelope_id end,
+           transfer_account_id = case when $12 then $13 else transfer_account_id end,
+           kind = coalesce($14, kind),
+           cleared = coalesce($15, cleared),
+           import_hash = case when $16 then $17 else import_hash end
+         where user_id = $1 and id = $2
+         returning *",
+    )
+    .bind(u.id)
+    .bind(id)
+    .bind(p.account_id)
+    .bind(p.date)
+    .bind(p.amount_cents)
+    .bind(p.payee.is_some())
+    .bind(p.payee.flatten())
+    .bind(p.note.is_some())
+    .bind(p.note.flatten())
+    .bind(p.envelope_id.is_some())
+    .bind(p.envelope_id.flatten())
+    .bind(p.transfer_account_id.is_some())
+    .bind(p.transfer_account_id.flatten())
+    .bind(p.kind)
+    .bind(p.cleared)
+    .bind(p.import_hash.is_some())
+    .bind(p.import_hash.flatten())
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(row))
+}
+
+pub async fn delete_transaction(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let n = sqlx::query("delete from transactions where user_id = $1 and id = $2")
+        .bind(u.id)
+        .bind(id)
+        .execute(&s.pool)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ImportRequest {
+    pub rows: Vec<NewTransaction>,
+}
+
+/// Insert many rows in one database transaction. A row whose import_hash
+/// already exists for the user is skipped, so a re-import is safe. If any
+/// row is invalid, nothing is inserted.
+pub async fn import_transactions(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(r): Json<ImportRequest>,
+) -> ApiResult<Json<Value>> {
+    if r.rows.len() > IMPORT_MAX_ROWS {
+        return Err(ApiError::BadRequest(format!(
+            "send at most {IMPORT_MAX_ROWS} rows at a time"
+        )));
+    }
+    let total = r.rows.len();
+    let sql =
+        format!("{INSERT_TRANSACTION} on conflict (user_id, import_hash) do nothing returning *");
+    let mut tx = s.pool.begin().await?;
+    let mut inserted = 0usize;
+    for row in r.rows {
+        if bind_new(sqlx::query_as(&sql), u.id, row)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some()
+        {
+            inserted += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "inserted": inserted, "skipped": total - inserted }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct HashesRequest {
+    pub hashes: Vec<String>,
+}
+
+/// The given import hashes that already exist for the user.
+pub async fn existing_hashes(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(r): Json<HashesRequest>,
+) -> ApiResult<Json<Value>> {
+    if r.hashes.len() > HASHES_MAX {
+        return Err(ApiError::BadRequest(format!(
+            "send at most {HASHES_MAX} hashes at a time"
+        )));
+    }
+    let found: Vec<String> = sqlx::query_scalar(
+        "select import_hash from transactions where user_id = $1 and import_hash = any($2)",
+    )
+    .bind(u.id)
+    .bind(&r.hashes)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(json!({ "hashes": found })))
+}
+
+/* ---------------- totals ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct MonthlyTotal {
+    pub envelope_id: Option<Uuid>,
+    pub month: String,
+    pub total_cents: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct AccountTotal {
+    pub account_id: Uuid,
+    pub total_cents: i64,
+}
+
+pub async fn monthly_totals(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<MonthlyTotal>>> {
+    let rows = sqlx::query_as("select * from budget_monthly_totals($1)")
+        .bind(u.id)
+        .fetch_all(&s.pool)
+        .await?;
+    Ok(Json(rows))
+}
+
+pub async fn account_totals(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<AccountTotal>>> {
+    let rows = sqlx::query_as("select * from budget_account_totals($1)")
+        .bind(u.id)
+        .fetch_all(&s.pool)
+        .await?;
+    Ok(Json(rows))
+}
+
+/* ---------------- paycheck ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Paycheck {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub payee: String,
+    pub start_date: Option<NaiveDate>,
+    pub pay_days: Value,
+    pub splits: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct PaycheckIn {
+    pub payee: Option<String>,
+    pub start_date: Option<NaiveDate>,
+    pub pay_days: Option<Value>,
+    pub splits: Option<Value>,
+}
+
+/// The user's paycheck template, or null.
+pub async fn get_paycheck(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Option<Paycheck>>> {
+    let row = sqlx::query_as("select * from paychecks where user_id = $1")
+        .bind(u.id)
+        .fetch_optional(&s.pool)
+        .await?;
+    Ok(Json(row))
+}
+
+/// Create or replace the paycheck template. Absent fields get their defaults.
+pub async fn save_paycheck(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(p): Json<PaycheckIn>,
+) -> ApiResult<Json<Paycheck>> {
+    let pay_days = p.pay_days.unwrap_or_else(|| json!([]));
+    let splits = p.splits.unwrap_or_else(|| json!([]));
+    if !pay_days.is_array() || !splits.is_array() {
+        return Err(ApiError::BadRequest(
+            "pay_days and splits must be arrays".into(),
+        ));
+    }
+    let payee = p
+        .payee
+        .filter(|x| !x.trim().is_empty())
+        .unwrap_or_else(|| "Paycheck".into());
+    let row = sqlx::query_as(
+        "insert into paychecks (user_id, payee, start_date, pay_days, splits)
+         values ($1, $2, $3, $4, $5)
+         on conflict (user_id) do update set
+           payee = excluded.payee, start_date = excluded.start_date,
+           pay_days = excluded.pay_days, splits = excluded.splits
+         returning *",
+    )
+    .bind(u.id)
+    .bind(payee)
+    .bind(p.start_date)
+    .bind(pay_days)
+    .bind(splits)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn month_range_parses_and_rolls_year() {
+        let (a, b) = month_range("2026-12").unwrap();
+        assert_eq!(a, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(b, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+        assert!(month_range("2026-1").is_err());
+        assert!(month_range("2026-13").is_err());
+        assert!(month_range("abcd-ef").is_err());
+    }
+
+    #[test]
+    fn patch_tells_absent_from_null() {
+        let p: EnvelopePatch = serde_json::from_str(r#"{"limit_cents": null}"#).unwrap();
+        assert_eq!(p.limit_cents, Some(None));
+        assert_eq!(p.icon, None);
+        let p: EnvelopePatch = serde_json::from_str(r#"{"limit_cents": 500}"#).unwrap();
+        assert_eq!(p.limit_cents, Some(Some(500)));
+    }
+}
