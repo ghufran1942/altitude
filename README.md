@@ -171,6 +171,7 @@ sandbox/                 Ubuntu + PostgreSQL 16 in Docker, for tests
 deploy/                  Docker Compose for the main server, smoke test, server guide
 affine/                  AFFiNE (notes and documents) as its own Compose project, same backups
 tunnel/                  Cloudflare Tunnel: public HTTPS for both, no open router port
+offsite/                 Copies the backups of both to the cloud server (read-only pull)
 ```
 
 ## Reset your data

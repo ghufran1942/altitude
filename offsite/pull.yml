@@ -1,0 +1,29 @@
+# Off-site copy, cloud server side. Pulls new backup files from the main
+# server every PULL_EVERY_HOURS, checks them, keeps them PULL_KEEP_DAYS days.
+# Setup: README.md.
+#   docker compose -f offsite/pull.yml up -d --build
+name: offsite-pull
+
+services:
+  pull:
+    build: .
+    image: altitude-offsite:local
+    command: ['/usr/local/bin/pull.sh']
+    environment:
+      MAIN_HOST: ${MAIN_HOST:?set MAIN_HOST in offsite/.env (the main server tunnel address)}
+      MAIN_PORT: ${OFFSITE_PORT:-2222}
+      PULL_DIRS: ${PULL_DIRS:-altitude affine}
+      PULL_EVERY_HOURS: ${PULL_EVERY_HOURS:-6}
+      PULL_KEEP_DAYS: ${PULL_KEEP_DAYS:-60}
+    volumes:
+      # The copies. Each file gets the owner of this folder: make it yourself.
+      - ${COPY_DIR:-./copies}:/copies
+      # The SSH key of this side and the main server's host key.
+      - ${PULL_STATE_DIR:-./data/pull}:/state
+    healthcheck:
+      # Unhealthy when no run has fully worked for two intervals.
+      test: ['CMD-SHELL', 'test "$$(( $$(date +%s) - $$(cat /state/last-ok 2>/dev/null || echo 0) ))" -lt "$$(( ($${PULL_EVERY_HOURS:-6} * 2 + 1) * 3600 ))"']
+      interval: 5m
+      timeout: 10s
+      start_period: 10m
+    restart: unless-stopped

@@ -56,7 +56,7 @@ The native apps need HTTPS. Set their `VITE_API_URL` to the public HTTPS address
 
 ## Backups
 
-Each server runs a `backup` service. It writes a `pg_dump` file every 24 hours to `BACKUP_DIR` (default `deploy/backups/`) and deletes files older than `BACKUP_KEEP_DAYS` (default 14). The files on the cloud server are your off-site copy.
+Each server runs a `backup` service. It writes a `pg_dump` file every 24 hours to `BACKUP_DIR` (default `deploy/backups/`) and deletes files older than `BACKUP_KEEP_DAYS` (default 14). The cloud server's standby writes its own dumps, and `offsite/` copies the main server's dumps to the cloud server as well. See `offsite/README.md`.
 
 Make the folder yourself before the first start (`mkdir -p deploy/backups`). Each dump gets the owner of the folder. If Docker makes the folder, it belongs to root.
 
