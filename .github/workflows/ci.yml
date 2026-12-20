@@ -8,7 +8,7 @@ name: ci
 #   t3    scheduled: performance and wall-clock tests, full mutation run. Reports only.
 on:
   push:
-    branches: [main, master, 'chain/**', 'integration/**']
+    branches: [main, master, v2, 'chain/**', 'integration/**']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -29,7 +29,9 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
 
       - name: Check (t1)
         run: |
@@ -48,9 +50,12 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
 
       - name: Dependency audit
+        working-directory: frontend
         run: npm audit --audit-level=high --omit=dev
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
@@ -69,7 +74,9 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
 
       - name: Check each step (t0)
         env:
@@ -100,9 +107,12 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: frontend
 
       - name: Scheduled (t3)
+        working-directory: frontend
         run: |
           npm audit --audit-level=moderate
           echo "t3: no slow tests exist yet"

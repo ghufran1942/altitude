@@ -13,6 +13,7 @@ It runs three ways from one codebase:
 ## 1. Run it locally
 
 ```bash
+cd frontend
 npm install
 npm run dev
 ```
@@ -24,7 +25,7 @@ Open the printed URL. With no Supabase keys set, it starts in **local-only** mod
 ## 2. Turn on cross-device sync (Supabase)
 
 1. Create a free project at https://supabase.com.
-2. In the dashboard: **SQL Editor → New query**, paste the contents of `supabase/schema.sql`, and **Run**. This creates the `app_state` table, locks it down with row-level security (each user sees only their own data), and enables realtime.
+2. In the dashboard: **SQL Editor → New query**, paste the contents of `database/legacy-supabase/schema.sql`, and **Run**. This creates the `app_state` table, locks it down with row-level security (each user sees only their own data), and enables realtime.
 3. **Project Settings → API**: copy the **Project URL** and the **anon public** key.
 4. Copy `.env.example` to `.env` and paste them in:
    ```
@@ -138,23 +139,24 @@ On the **native iOS/Android builds** the next three days of reminders are handed
 
 ## Project layout
 
+The v2 branch splits the project into three blocks, each deployed on its own:
+
 ```
-src/
-  Altitude.jsx           main app (Root auth-gate + AltitudeApp) — top-level UI & state
-  Auth.jsx               sign-in / sign-up / continue-offline screen
-  store.js               local cache + Supabase load/save/realtime
-  supabaseClient.js      Supabase client (null → local-only mode)
-  notifications.js       web + Capacitor notifications, incl. scheduling reminders ahead
-  main.jsx               entry; registers the PWA service worker (web only)
-  components/            UI, grouped by feature (habits/, since/, budget/)
-  lib/
-    reminders.js         habit schedules → due times → reminder instants
-    prayer/solar.js      sun position: julian day, declination, equation of time
-    prayer/prayerTimes.js prayer times for a date + location; methods & madhab
-    prayer/cities.js     built-in approximate locations
-public/icons/            PWA icons
-resources/               1024 icon + splash sources for capacitor-assets
-supabase/schema.sql      database + RLS + realtime setup
+frontend/                React app (Vite, PWA, Capacitor). Run all npm commands here.
+  src/
+    Altitude.jsx         main app (Root auth-gate + AltitudeApp) — top-level UI & state
+    Auth.jsx             sign-in / sign-up / continue-offline screen
+    store.js             local cache + Supabase load/save/realtime
+    supabaseClient.js    Supabase client (null → local-only mode)
+    notifications.js     web + Capacitor notifications, incl. scheduling reminders ahead
+    main.jsx             entry; registers the PWA service worker (web only)
+    components/          UI, grouped by feature (habits/, since/, budget/)
+    lib/                 reminders, prayer times, budget logic
+  public/icons/          PWA icons
+  resources/             1024 icon + splash sources for capacitor-assets
+backend/                 Rust API (Axum + sqlx) — in progress
+database/
+  legacy-supabase/       the v1 Supabase schema, kept as the source for the data migration
 ```
 
 ## Reset your data

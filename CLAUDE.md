@@ -5,8 +5,8 @@ Keep this file short. It is a map; details live in the files it points to.
 ## Commands
 
 - Full check (t1): `CHECK_T1` in `.devteam/config`. `/devteam:check` runs it; `/devteam:check t0` runs the per-step check.
-- Run the app: `npm ci && npm run dev`
-- Run one test: none (no test framework yet). Build: `npm run build`
+- Run the app: `cd frontend && npm ci && npm run dev`
+- Run one test: none (no test framework yet). Build: `cd frontend && npm run build`
 
 ## Where things are
 
