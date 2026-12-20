@@ -33,6 +33,12 @@ server {
     client_max_body_size 16m;
   }
 
+  # Backend readiness and role (primary or standby), for monitors and failover.
+  location = /readyz {
+    proxy_pass ${BACKEND_URL};
+    access_log off;
+  }
+
   location = /nginx-health {
     access_log off;
     return 200 "ok\n";

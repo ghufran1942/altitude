@@ -8,6 +8,8 @@ The Altitude database block: PostgreSQL 16.
 | `Dockerfile` | The container image: `postgres:16-alpine` with `postgresql.conf` and the init scripts. |
 | `postgresql.conf` | Server settings, including streaming replication to the cloud standby. |
 | `initdb/` | Scripts that run once on an empty data directory. They create the `replicator` role and slot. |
+| `standby-entrypoint.sh` | Entrypoint of the cloud standby: copies the primary, then streams from it. |
+| `backup.sh` | The `backup` service: a `pg_dump` file every 24 hours, kept 14 days. |
 | `legacy-supabase/` | The v1 Supabase schema. The data migration reads data that has this shape. |
 
 ## Environment

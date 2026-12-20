@@ -26,10 +26,28 @@ services:
       - "${DB_PUBLISH_ADDR:-127.0.0.1}:${DB_PUBLISH_PORT:-5432}:5432"
     networks: [data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U altitude -d altitude"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U altitude -d altitude"]
       interval: 5s
       timeout: 3s
       retries: 20
+
+  # A pg_dump file every 24 hours into BACKUP_DIR, kept BACKUP_KEEP_DAYS days.
+  backup:
+    image: altitude-db:${TAG:-latest}
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/altitude-backup"]
+    environment:
+      PGHOST: db
+      PGUSER: altitude
+      PGDATABASE: altitude
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data]
 
   backend:
     build:

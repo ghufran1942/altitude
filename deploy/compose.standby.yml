@@ -1,0 +1,92 @@
+# Altitude on the cloud backup server: a hot standby of the main server.
+#
+#   cp deploy/.env.standby.example deploy/.env.standby   # then fill it in
+#   docker compose -f deploy/compose.standby.yml --env-file deploy/.env.standby up -d --build --wait
+#
+# The database streams every change from the main server over the private
+# tunnel. Until deploy/promote.sh runs, it is read-only: the app here shows
+# data but cannot save, and nobody can sign in (a sign-in writes a session).
+
+name: altitude-standby
+
+services:
+  db:
+    build: ../database
+    image: altitude-db:${TAG:-latest}
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/standby-entrypoint.sh"]
+    environment:
+      PRIMARY_HOST: ${PRIMARY_HOST:?set PRIMARY_HOST to the main server tunnel address}
+      PRIMARY_PORT: ${PRIMARY_PORT:-5432}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?set REPLICATION_PASSWORD}
+      REPLICATION_SLOT: ${REPLICATION_SLOT:-cloud_standby}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    # Only for failback, when this server is the primary and the main server
+    # replicates from it: set DB_PUBLISH_ADDR to this server's tunnel IP.
+    ports:
+      - "${DB_PUBLISH_ADDR:-127.0.0.1}:${DB_PUBLISH_PORT:-5432}:5432"
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U altitude -d altitude"]
+      interval: 5s
+      timeout: 3s
+      retries: 120   # the first base backup can take a while
+
+  backup:
+    image: altitude-db:${TAG:-latest}
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/altitude-backup"]
+    environment:
+      PGHOST: db
+      PGUSER: altitude
+      PGDATABASE: altitude
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data]
+
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: altitude-backend:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      # Users and passwords are replicated: POSTGRES_PASSWORD is the main server's.
+      DATABASE_URL: postgres://altitude:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (the main server value)}@db:5432/altitude
+      # The same key as the main server, so tokens stay valid after a failover.
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (the main server value)}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      RUST_LOG: ${RUST_LOG:-altitude_backend=info,tower_http=info}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data, web]
+
+  frontend:
+    build: ../frontend
+    image: altitude-frontend:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+    ports:
+      - "${HTTP_PUBLISH_ADDR:-0.0.0.0}:${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [web]
+
+volumes:
+  db-data:
+
+networks:
+  data:
+  web:
