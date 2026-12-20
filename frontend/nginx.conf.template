@@ -1,0 +1,63 @@
+# Filled by the nginx image at start: ${BACKEND_URL} comes from the environment.
+
+map $http_upgrade $connection_upgrade {
+  default upgrade;
+  ''      close;
+}
+
+server {
+  listen 80;
+  server_name _;
+  root /usr/share/nginx/html;
+
+  server_tokens off;
+  # nginx drops these in a location that has its own add_header, so those
+  # locations repeat them.
+  add_header X-Content-Type-Options nosniff always;
+  add_header Referrer-Policy strict-origin-when-cross-origin always;
+  add_header X-Frame-Options DENY always;
+
+  gzip on;
+  gzip_types text/css application/javascript application/json image/svg+xml application/manifest+json;
+
+  # The API, including the WebSocket at /api/state/ws.
+  location /api/ {
+    proxy_pass ${BACKEND_URL};
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 1h;
+    client_max_body_size 16m;
+  }
+
+  location = /nginx-health {
+    access_log off;
+    return 200 "ok\n";
+  }
+
+  # Hashed build files never change.
+  location /assets/ {
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+    try_files $uri =404;
+  }
+
+  # The service worker and the app shell must always be fresh.
+  location ~ ^/(sw\.js|workbox-.*\.js|index\.html|manifest\.webmanifest)$ {
+    add_header Cache-Control "no-cache";
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+    try_files $uri =404;
+  }
+
+  # Single-page app: unknown paths load the app.
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}

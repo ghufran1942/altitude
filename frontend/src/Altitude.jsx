@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { cloudEnabled, supabase } from "./supabaseClient.js";
+import { cloudEnabled, getSession, onAuthChange, signOut as apiSignOut } from "./api.js";
 import { cancelAllReminders, currentNotifState, ensureChannel, fireNotification, isNative,
   requestNotifPermission, scheduleReminders } from "./notifications.js";
 import { loadCloud, loadLocal, saveCloud, saveLocal, subscribeCloud } from "./store.js";
@@ -37,21 +37,18 @@ export default function Root() {
 
   useEffect(() => {
     if (!cloudEnabled) { setMode("local"); return; }
-    let sub;
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setMode(data.session ? "app" : "auth");
-    });
-    const res = supabase.auth.onAuthStateChange((_e, s) => {
+    const current = getSession();
+    setSession(current);
+    setMode(current ? "app" : "auth");
+    // A token refresh also fires this: keep the mode unless the session ended.
+    return onAuthChange((s) => {
       setSession(s);
-      setMode(s ? "app" : "auth");
+      setMode((m) => (s ? (m === "local" ? m : "app") : m === "local" ? m : "auth"));
     });
-    sub = res.data.subscription;
-    return () => sub?.unsubscribe();
   }, []);
 
   async function signOut() {
-    if (supabase) await supabase.auth.signOut();
+    if (cloudEnabled) await apiSignOut();
     setMode("auth");
   }
 

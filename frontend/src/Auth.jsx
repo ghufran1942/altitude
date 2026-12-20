@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { supabase } from "./supabaseClient.js";
+import { signIn } from "./api.js";
 
 /* Sign-in gate. On success, Root's onAuthStateChange takes over.
    "Continue offline" drops straight into local-only mode. */
@@ -25,8 +25,7 @@ export default function Auth({ onLocal }) {
     if (!email || !password) { setErr("Enter an email and password."); return; }
     setBusy(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) throw error;
+      await signIn(email, password);
       // Root's auth listener will swap to the app.
     } catch (e) {
       setErr(e.message || "Something went wrong.");

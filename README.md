@@ -146,14 +146,15 @@ frontend/                React app (Vite, PWA, Capacitor). Run all npm commands 
   src/
     Altitude.jsx         main app (Root auth-gate + AltitudeApp) — top-level UI & state
     Auth.jsx             sign-in / sign-up / continue-offline screen
-    store.js             local cache + Supabase load/save/realtime
-    supabaseClient.js    Supabase client (null → local-only mode)
+    api.js               backend client: session, token refresh (no VITE_API_URL → local-only mode)
+    store.js             local cache + backend load/save + live sync over WebSocket
     notifications.js     web + Capacitor notifications, incl. scheduling reminders ahead
     main.jsx             entry; registers the PWA service worker (web only)
     components/          UI, grouped by feature (habits/, since/, budget/)
     lib/                 reminders, prayer times, budget logic
   public/icons/          PWA icons
   resources/             1024 icon + splash sources for capacitor-assets
+  Dockerfile             build + nginx image; nginx forwards /api to the backend
 backend/                 Rust API (Axum + sqlx): auth, workspace sync, budget, Supabase import
 database/
   migrations/            the v2 schema; the backend applies it at start

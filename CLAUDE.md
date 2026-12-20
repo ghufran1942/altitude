@@ -6,7 +6,7 @@ Keep this file short. It is a map; details live in the files it points to.
 
 - Full check (t1): `CHECK_T1` in `.devteam/config`. `/devteam:check` runs it; `/devteam:check t0` runs the per-step check.
 - Test database: `sandbox/run.sh` (Ubuntu + PostgreSQL 16 in Docker, port 55432). Schema tests: `sandbox/test-db.sh`.
-- Run the frontend: `cd frontend && npm ci && npm run dev`. Build: `npm run build`. No frontend tests yet.
+- Run the frontend: `cd frontend && npm ci && npm run dev`. Tests: `npm test` (Vitest). Build: `npm run build`.
 - Run the backend: see `backend/README.md`. Tests: `cd backend && cargo test`. One test: `cargo test --test api budget_round_trip`.
 
 ## Where things are

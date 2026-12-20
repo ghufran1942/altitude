@@ -1,60 +1,47 @@
-import { supabase } from "../../supabaseClient.js";
+import { request } from "../../api.js";
 
 /* Budget lives in real tables, not the JSONB blob in store.js. Transaction
    volume would otherwise rewrite the entire app state on every keystroke.
-   The two persistence models never touch — keep it that way. */
+   The two persistence models never touch — keep it that way.
 
-const fail = (label, error) => {
-  console.error(`budget: ${label} failed`, error);
-  throw new Error(error?.message || label);
+   Every call goes to the backend, which limits it to the signed-in user.
+   The userId parameters stay so this file mirrors localBudgetStore.js. */
+
+const call = async (label, method, path, body) => {
+  try {
+    return await request(method, path, body);
+  } catch (error) {
+    console.error(`budget: ${label} failed`, error);
+    throw new Error(error?.message || label);
+  }
 };
 
 /* ---------------- accounts ---------------- */
 
-export async function listAccounts(userId) {
-  const { data, error } = await supabase
-    .from("accounts").select("*").eq("user_id", userId)
-    .order("sort_order").order("created_at");
-  if (error) fail("load accounts", error);
-  return data || [];
+export async function listAccounts(_userId) {
+  return (await call("load accounts", "GET", "/accounts")) || [];
 }
 
-export async function createAccount(userId, account) {
-  const { data, error } = await supabase
-    .from("accounts").insert({ ...account, user_id: userId }).select().single();
-  if (error) fail("create account", error);
-  return data;
+export async function createAccount(_userId, account) {
+  return call("create account", "POST", "/accounts", account);
 }
 
 export async function updateAccount(id, patch) {
-  const { data, error } = await supabase
-    .from("accounts").update(patch).eq("id", id).select().single();
-  if (error) fail("update account", error);
-  return data;
+  return call("update account", "PATCH", `/accounts/${id}`, patch);
 }
 
 /* ---------------- envelopes ---------------- */
 
-export async function listEnvelopes(userId) {
-  const { data, error } = await supabase
-    .from("envelopes").select("*").eq("user_id", userId)
-    .order("sort_order").order("created_at");
-  if (error) fail("load envelopes", error);
-  return data || [];
+export async function listEnvelopes(_userId) {
+  return (await call("load envelopes", "GET", "/envelopes")) || [];
 }
 
-export async function createEnvelope(userId, envelope) {
-  const { data, error } = await supabase
-    .from("envelopes").insert({ ...envelope, user_id: userId }).select().single();
-  if (error) fail("create envelope", error);
-  return data;
+export async function createEnvelope(_userId, envelope) {
+  return call("create envelope", "POST", "/envelopes", envelope);
 }
 
 export async function updateEnvelope(id, patch) {
-  const { data, error } = await supabase
-    .from("envelopes").update(patch).eq("id", id).select().single();
-  if (error) fail("update envelope", error);
-  return data;
+  return call("update envelope", "PATCH", `/envelopes/${id}`, patch);
 }
 
 /* ---------------- transactions ---------------- */
@@ -63,79 +50,53 @@ export async function updateEnvelope(id, patch) {
  * One month at a time. Loading every transaction would pull megabytes to
  * render a single screen — balances come from monthlyTotals() instead.
  */
-export async function listMonth(userId, month) {
-  const from = `${month}-01`;
-  const [y, m] = month.split("-").map(Number);
-  const last = new Date(y, m, 0).getDate();
-  const to = `${month}-${String(last).padStart(2, "0")}`;
-  const { data, error } = await supabase
-    .from("transactions").select("*")
-    .eq("user_id", userId).gte("date", from).lte("date", to)
-    .order("date", { ascending: false }).order("created_at", { ascending: false });
-  if (error) fail("load transactions", error);
-  return data || [];
+export async function listMonth(_userId, month) {
+  return (await call("load transactions", "GET", `/transactions?month=${encodeURIComponent(month)}`)) || [];
 }
 
 /** Every row that isn't a normal dated movement — starting balances. */
-export async function listStarting(userId) {
-  const { data, error } = await supabase
-    .from("transactions").select("*").eq("user_id", userId).eq("kind", "starting");
-  if (error) fail("load starting balances", error);
-  return data || [];
+export async function listStarting(_userId) {
+  return (await call("load starting balances", "GET", "/transactions?kind=starting")) || [];
 }
 
 /**
  * Compact per-envelope, per-month aggregate for balances and baselines.
  * Twenty envelopes over three years is ~720 rows regardless of volume.
  */
-export async function monthlyTotals(userId) {
-  const { data, error } = await supabase.rpc("budget_monthly_totals", { p_user: userId });
-  if (error) fail("load monthly totals", error);
-  return data || [];
+export async function monthlyTotals(_userId) {
+  return (await call("load monthly totals", "GET", "/budget/monthly-totals")) || [];
 }
 
 /** Account balances as of now, computed server-side over all rows. */
-export async function accountTotals(userId) {
-  const { data, error } = await supabase.rpc("budget_account_totals", { p_user: userId });
-  if (error) fail("load account totals", error);
-  return data || [];
+export async function accountTotals(_userId) {
+  return (await call("load account totals", "GET", "/budget/account-totals")) || [];
 }
 
-export async function createTransaction(userId, tx) {
-  const { data, error } = await supabase
-    .from("transactions").insert({ ...tx, user_id: userId }).select().single();
-  if (error) fail("create transaction", error);
-  return data;
+export async function createTransaction(_userId, tx) {
+  return call("create transaction", "POST", "/transactions", tx);
 }
 
 export async function updateTransaction(id, patch) {
-  const { data, error } = await supabase
-    .from("transactions").update(patch).eq("id", id).select().single();
-  if (error) fail("update transaction", error);
-  return data;
+  return call("update transaction", "PATCH", `/transactions/${id}`, patch);
 }
 
 export async function deleteTransaction(id) {
-  const { error } = await supabase.from("transactions").delete().eq("id", id);
-  if (error) fail("delete transaction", error);
+  await call("delete transaction", "DELETE", `/transactions/${id}`);
 }
 
 /**
  * Bulk insert for CSV import, chunked so a large file doesn't exceed the
- * request limit. Ignores rows whose import_hash already exists rather than
- * erroring, so a re-import is safe.
+ * request limit. The backend skips rows whose import_hash already exists
+ * rather than erroring, so a re-import is safe.
  */
-export async function importTransactions(userId, rows, chunkSize = 250) {
+export async function importTransactions(_userId, rows, chunkSize = 250) {
   let inserted = 0, skipped = 0;
   for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize).map((r) => ({ ...r, user_id: userId }));
-    const { data, error } = await supabase
-      .from("transactions")
-      .upsert(chunk, { onConflict: "user_id,import_hash", ignoreDuplicates: true })
-      .select("id");
-    if (error) fail("import transactions", error);
-    inserted += (data || []).length;
-    skipped += chunk.length - (data || []).length;
+    const res = await call("import transactions", "POST", "/transactions/import", {
+      rows: rows.slice(i, i + chunkSize),
+    });
+    inserted += res.inserted;
+    skipped += res.skipped;
   }
   return { inserted, skipped };
 }
@@ -145,13 +106,9 @@ export async function importTransactions(userId, rows, chunkSize = 250) {
  * Leaves rows on other accounts alone, including transfers that merely point
  * at this one — those belong to the account they were imported into.
  */
-export async function deleteAccountTransactions(userId, accountId) {
-  const { data, error } = await supabase
-    .from("transactions").delete()
-    .eq("user_id", userId).eq("account_id", accountId)
-    .select("id");
-  if (error) fail("clear account", error);
-  return (data || []).length;
+export async function deleteAccountTransactions(_userId, accountId) {
+  const res = await call("clear account", "DELETE", `/accounts/${accountId}/transactions`);
+  return res.deleted;
 }
 
 /**
@@ -159,27 +116,20 @@ export async function deleteAccountTransactions(userId, accountId) {
  * transfer included, since the receiving side only carries the account as
  * transfer_account_id. Used to work out the starting balance a CSV implies.
  */
-export async function accountRowsThrough(userId, accountId, date) {
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("id, date, amount_cents, kind, account_id, transfer_account_id")
-    .eq("user_id", userId).lte("date", date)
-    .or(`account_id.eq.${accountId},transfer_account_id.eq.${accountId}`);
-  if (error) fail("load account history", error);
-  return data || [];
+export async function accountRowsThrough(_userId, accountId, date) {
+  const q = `account_id=${encodeURIComponent(accountId)}&through=${encodeURIComponent(date)}`;
+  return (await call("load account history", "GET", `/transactions?${q}`)) || [];
 }
 
 /** Hashes already present, so the import preview can flag duplicates. */
-export async function existingHashes(userId, hashes) {
+export async function existingHashes(_userId, hashes) {
   if (!hashes.length) return new Set();
   const found = new Set();
-  for (let i = 0; i < hashes.length; i += 200) {
-    const chunk = hashes.slice(i, i + 200);
-    const { data, error } = await supabase
-      .from("transactions").select("import_hash")
-      .eq("user_id", userId).in("import_hash", chunk);
-    if (error) fail("check duplicates", error);
-    (data || []).forEach((r) => r.import_hash && found.add(r.import_hash));
+  for (let i = 0; i < hashes.length; i += 1000) {
+    const res = await call("check duplicates", "POST", "/transactions/existing-hashes", {
+      hashes: hashes.slice(i, i + 1000),
+    });
+    res.hashes.forEach((h) => found.add(h));
   }
   return found;
 }
@@ -187,23 +137,17 @@ export async function existingHashes(userId, hashes) {
 /* ---------------- paycheck ---------------- */
 
 /** One recurring income stream per user, so this is a single row keyed on user_id. */
-export async function getPaycheck(userId) {
-  const { data, error } = await supabase
-    .from("paychecks").select("*").eq("user_id", userId).maybeSingle();
-  if (error) fail("load paycheck", error);
-  return data || null;
+export async function getPaycheck(_userId) {
+  return (await call("load paycheck", "GET", "/paycheck")) || null;
 }
 
-export async function savePaycheck(userId, config) {
-  const { data, error } = await supabase.from("paychecks").upsert({
-    user_id: userId,
+export async function savePaycheck(_userId, config) {
+  return call("save paycheck", "PUT", "/paycheck", {
     payee: config.payee || "Paycheck",
     start_date: config.start_date || null,
     pay_days: config.pay_days || [],
     splits: config.splits || [],
-  }, { onConflict: "user_id" }).select().single();
-  if (error) fail("save paycheck", error);
-  return data;
+  });
 }
 
 /* ---------------- first run ---------------- */

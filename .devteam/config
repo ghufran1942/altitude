@@ -5,10 +5,10 @@
 # t0, per step: format, lint, and the tests of the units affected by
 # $DEVTEAM_CHANGED (newline-separated changed paths; $DEVTEAM_BASE is the
 # default branch). Empty: CHECK_T1 is used.
-CHECK_T0="sandbox/run.sh >/dev/null && (cd frontend && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build) && (cd backend && cargo fmt --check && cargo clippy --all-targets --locked -q -- -D warnings && cargo test --locked -q) && sandbox/test-db.sh"
+CHECK_T0="sandbox/run.sh >/dev/null && (cd frontend && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm test && npm run build) && (cd backend && cargo fmt --check && cargo clippy --all-targets --locked -q -- -D warnings && cargo test --locked -q) && sandbox/test-db.sh"
 # t1, per chain tip, merge and landing: format, lint, type check, all tests,
 # build. Deterministic. No network, no wall-clock tests (those are T3, in CI).
-CHECK_T1="sandbox/run.sh >/dev/null && (cd frontend && npm ci --no-audit --no-fund && npm run build) && (cd backend && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked) && sandbox/test-db.sh && docker build -q -f backend/Dockerfile -t altitude-backend:check . >/dev/null && docker build -q -t altitude-db:check database >/dev/null"
+CHECK_T1="sandbox/run.sh >/dev/null && (cd frontend && npm ci --no-audit --no-fund && npm test && npm run build) && (cd backend && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked) && sandbox/test-db.sh && docker build -q -f backend/Dockerfile -t altitude-backend:check . >/dev/null && docker build -q -t altitude-db:check database >/dev/null && docker build -q -t altitude-frontend:check frontend >/dev/null"
 # Budgets in seconds. A slower run passes and is logged to .devteam/state/budget.log.
 T0_BUDGET=120
 T1_BUDGET=600

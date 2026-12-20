@@ -1,12 +1,21 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 // If you deploy under a sub-path (e.g. GitHub Pages project site at
 // https://user.github.io/altitude/), set base to "/altitude/". For Vercel,
 // Netlify, Cloudflare Pages, or a custom domain at the root, leave it as "/".
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "/",
+  // `npm run dev` sends /api (HTTP and WebSocket) to the backend.
+  server: {
+    proxy: {
+      "/api": {
+        target: loadEnv(mode, process.cwd(), "").VITE_DEV_API_PROXY || "http://localhost:8080",
+        ws: true,
+      },
+    },
+  },
   plugins: [
     react(),
     VitePWA({
@@ -40,7 +49,9 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,woff2}"],
         navigateFallback: "index.html",
+        // The API is never served from the cache or the app shell.
+        navigateFallbackDenylist: [/^\/api\//],
       },
     }),
   ],
-});
+}));

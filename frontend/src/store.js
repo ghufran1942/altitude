@@ -1,4 +1,4 @@
-import { supabase } from "./supabaseClient.js";
+import { cloudEnabled, getSession, refreshSession, request, websocketUrl } from "./api.js";
 
 const LOCAL_KEY = "altitude-app-v2";
 
@@ -25,48 +25,85 @@ export function saveLocal(state) {
 
 /* ---------------- cloud (only when signed in) -------------- */
 export async function loadCloud(userId) {
-  if (!supabase || !userId) return null;
-  const { data, error } = await supabase
-    .from("app_state")
-    .select("data")
-    .eq("user_id", userId)
-    .maybeSingle();
-  if (error) {
-    console.error("cloud load failed", error);
+  if (!cloudEnabled || !userId) return null;
+  try {
+    const row = await request("GET", "/state");
+    return row?.data ?? null;
+  } catch (e) {
+    console.error("cloud load failed", e);
     return null;
   }
-  return data?.data ?? null;
 }
 
 export async function saveCloud(userId, state) {
-  if (!supabase || !userId) return;
-  const { error } = await supabase.from("app_state").upsert(
-    {
-      user_id: userId,
-      data: state,
-      writer_id: writerId,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "user_id" }
-  );
-  if (error) console.error("cloud save failed", error);
+  if (!cloudEnabled || !userId) return;
+  try {
+    await request("PUT", "/state", { data: state, writer_id: writerId });
+  } catch (e) {
+    console.error("cloud save failed", e);
+  }
 }
 
-// Subscribe to realtime changes for this user's row. onRemote(data) fires when
-// ANOTHER device writes. Returns an unsubscribe function.
+// Live changes for this user's workspace. onRemote(data) fires when ANOTHER
+// device writes. Reconnects after a drop or a token expiry. Returns an
+// unsubscribe function.
 export function subscribeCloud(userId, onRemote) {
-  if (!supabase || !userId) return () => {};
-  const channel = supabase
-    .channel(`app_state:${userId}`)
-    .on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "app_state", filter: `user_id=eq.${userId}` },
-      (payload) => {
-        const row = payload.new;
-        if (!row || row.writer_id === writerId) return; // ignore our own echo
-        if (row.data) onRemote(row.data);
+  if (!cloudEnabled || !userId) return () => {};
+  let ws = null;
+  let stopped = false;
+  let retry = null;
+  let delay = 1000;
+  let connectedBefore = false;
+
+  const schedule = () => {
+    if (stopped) return;
+    retry = setTimeout(connect, delay);
+    delay = Math.min(delay * 2, 30000);
+  };
+
+  async function connect() {
+    if (stopped) return;
+    const token = getSession()?.access_token;
+    if (!token) return;
+    ws = new WebSocket(websocketUrl());
+    ws.onopen = () => ws.send(JSON.stringify({ type: "auth", token }));
+    ws.onmessage = async (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
       }
-    )
-    .subscribe();
-  return () => supabase.removeChannel(channel);
+      if (msg.type === "ready") {
+        delay = 1000;
+        // Changes made while the socket was down are not replayed: load them.
+        if (connectedBefore) {
+          try {
+            const row = await request("GET", "/state");
+            if (row?.data && row.writer_id !== writerId) onRemote(row.data);
+          } catch (e) {
+            console.error("cloud reload failed", e);
+          }
+        }
+        connectedBefore = true;
+      } else if (msg.type === "state") {
+        if (msg.writer_id === writerId) return; // ignore our own echo
+        if (msg.data) onRemote(msg.data);
+      } else if (msg.type === "expired" || msg.type === "error") {
+        // Get a fresh access token; onclose then reconnects with it.
+        await refreshSession();
+      }
+    };
+    ws.onclose = schedule;
+  }
+
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    if (ws) {
+      ws.onclose = null;
+      ws.close();
+    }
+  };
 }
