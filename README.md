@@ -66,7 +66,7 @@ It then launches full-screen with its own icon and works offline.
 
 The app uses Capacitor 9. Prerequisites:
 
-- **Node.js 24** or newer. The Capacitor CLI refuses older versions. The web build alone still works on Node 20 and 22.
+- **Docker.** The Capacitor CLI needs Node.js 24 or newer, so the `cap` scripts run it in a `node:24` container (`frontend/scripts/node24.sh`). The Node on your machine can stay at 20 or 22. The container keeps its own packages in `frontend/.node24/` and installs them again only when `package-lock.json` changes.
 - iOS (macOS only): **Xcode 27** or newer. The app needs iOS 16 or newer.
 - Android: **Android Studio 2026.1.4** or newer. The app needs Android 8.0 (API 26) or newer.
 
@@ -84,14 +84,19 @@ npm run cap:sync
 
 # open the native IDE to run on a simulator/device or archive for the store
 npm run cap:ios           # or: npm run cap:android
+
+# any other Capacitor command, for example:
+npm run cap -- doctor
 ```
+
+`cap:ios` and `cap:android` open the projects with the macOS `open` command, because the IDEs run on your machine, not in Docker.
 
 Notes:
 - Set your own bundle id in `capacitor.config.json` (`appId`) before publishing.
 - Reminders use **native local notifications** on device (via `@capacitor/local-notifications`) and the browser Notification API on the web — the app picks the right one automatically.
 - Reminders on Android are inexact alarms: Android may deliver them a few minutes late while the phone sleeps. The app does not ask for exact alarms (`SCHEDULE_EXACT_ALARM`), so no "Alarms & reminders" settings screen appears.
 - `ios/` and `android/` are generated folders and are gitignored by default; commit them if you prefer checking native projects in. A new iOS project uses Swift Package Manager (Capacitor's default since version 8), not CocoaPods.
-- Capacitor collects usage data by default. To turn it off: `npx cap telemetry off`.
+- Capacitor collects usage data by default. `node24.sh` turns this off in its container (`cap telemetry off`).
 
 ---
 
