@@ -64,7 +64,11 @@ It then launches full-screen with its own icon and works offline.
 
 ## 4. Build the native iOS / Android apps (Capacitor)
 
-Prerequisites: **Xcode** (for iOS, macOS only) and/or **Android Studio** (for Android).
+The app uses Capacitor 9. Prerequisites:
+
+- **Node.js 24** or newer. The Capacitor CLI refuses older versions. The web build alone still works on Node 20 and 22.
+- iOS (macOS only): **Xcode 27** or newer. The app needs iOS 16 or newer.
+- Android: **Android Studio 2026.1.4** or newer. The app needs Android 8.0 (API 26) or newer.
 
 Run these in `frontend/`. For sync, set `VITE_API_URL` in `frontend/.env` to your server's public HTTPS address first.
 
@@ -83,9 +87,11 @@ npm run cap:ios           # or: npm run cap:android
 ```
 
 Notes:
-- Set your own bundle id in `capacitor.config.ts` (`appId`) before publishing.
+- Set your own bundle id in `capacitor.config.json` (`appId`) before publishing.
 - Reminders use **native local notifications** on device (via `@capacitor/local-notifications`) and the browser Notification API on the web — the app picks the right one automatically.
-- `ios/` and `android/` are generated folders and are gitignored by default; commit them if you prefer checking native projects in.
+- Reminders on Android are inexact alarms: Android may deliver them a few minutes late while the phone sleeps. The app does not ask for exact alarms (`SCHEDULE_EXACT_ALARM`), so no "Alarms & reminders" settings screen appears.
+- `ios/` and `android/` are generated folders and are gitignored by default; commit them if you prefer checking native projects in. A new iOS project uses Swift Package Manager (Capacitor's default since version 8), not CocoaPods.
+- Capacitor collects usage data by default. To turn it off: `npx cap telemetry off`.
 
 ---
 
