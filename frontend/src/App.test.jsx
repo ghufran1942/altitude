@@ -18,12 +18,19 @@ async function renderApp(saved) {
   return user;
 }
 
+// Stats, the distraction log, timer settings, dark mode and sync live in the header menu.
+async function fromMenu(user, name) {
+  await user.click(screen.getByRole("button", { name: "Menu" }));
+  await user.click(screen.getByRole("button", { name }));
+}
+
 const rowOf = (title) => screen.getByText(title).closest("[data-node-id]");
 const saved = () => JSON.parse(localStorage.getItem(KEY) || "null");
 
 describe("app shell", () => {
   it("starts in local-only mode with a seed plan", async () => {
-    await renderApp();
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Menu" }));
     expect(screen.getByText("Local only")).toBeInTheDocument();
     expect(screen.getByText("2026")).toBeInTheDocument();
     expect(screen.queryByText("Sign in to sync")).not.toBeInTheDocument();
@@ -37,7 +44,8 @@ describe("app shell", () => {
 
   it("switches between light and dark and remembers it", async () => {
     const user = await renderApp();
-    await user.click(screen.getByRole("button", { name: "Dark" }));
+    await fromMenu(user, "Dark");
+    await user.click(screen.getByRole("button", { name: "Menu" }));
     expect(screen.getByRole("button", { name: "Light" })).toBeInTheDocument();
     expect(document.body.style.background).toBe("rgb(16, 24, 32)");
     await waitFor(() => expect(saved()?.dark).toBe(true));
@@ -154,7 +162,7 @@ describe("timer", () => {
 
   it("timer settings change the session length", async () => {
     const user = await renderApp();
-    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    await fromMenu(user, "Timer settings");
     const input = screen.getByLabelText("Focus length (min)");
     await user.clear(input);
     await user.type(input, "10");
@@ -163,7 +171,7 @@ describe("timer", () => {
 
   it("an empty or too large length is corrected when the field loses focus", async () => {
     const user = await renderApp();
-    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    await fromMenu(user, "Timer settings");
     const input = screen.getByLabelText("Focus length (min)");
     await user.clear(input);
     expect(input).toHaveValue(null);          // empty while the user types
@@ -181,7 +189,7 @@ describe("distractions", () => {
   it("parks a distraction and lists it in the log", async () => {
     const user = await renderApp();
     await user.type(screen.getByPlaceholderText("Type it, drop it, back to work"), "Check email{Enter}");
-    await user.click(screen.getByRole("button", { name: "Distraction log (1)" }));
+    await fromMenu(user, "Distraction log (1)");
     expect(screen.getByText("Check email")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "done" }));
     expect(screen.queryByText("Check email")).not.toBeInTheDocument();
@@ -284,8 +292,8 @@ describe("accessibility", () => {
       { id: "c", parentId: "p", title: "Inner", done: false },
     ] });
     fireEvent.doubleClick(rowOf("Parent"));                 // zoomed in: Escape would zoom out
-    const opener = screen.getByRole("button", { name: "Stats" });
-    await user.click(opener);
+    const opener = screen.getByRole("button", { name: "Menu" });  // the menu item closes with the menu
+    await fromMenu(user, "Stats");
     const dialog = screen.getByRole("dialog", { name: "Focus stats" });
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(dialog).toHaveFocus();
@@ -296,9 +304,23 @@ describe("accessibility", () => {
     expect(screen.getByText("Inner")).toBeInTheDocument();    // still zoomed in
   });
 
+  it("the header shows the status buttons and keeps the rest in a menu", async () => {
+    const user = await renderApp();
+    expect(screen.getByRole("button", { name: /^Deadlines/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Prayer times/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stats" })).not.toBeInTheDocument();
+    const menu = screen.getByRole("button", { name: "Menu" });
+    await user.click(menu);
+    expect(menu).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Stats" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Stats" })).not.toBeInTheDocument();
+    expect(menu).toHaveFocus();
+  });
+
   it("Tab stays inside an open dialog", async () => {
     const user = await renderApp();
-    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    await fromMenu(user, "Timer settings");
     const dialog = screen.getByRole("dialog", { name: "Timer settings" });
     for (let i = 0; i < 8; i++) {
       await user.tab();

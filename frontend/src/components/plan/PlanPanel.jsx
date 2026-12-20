@@ -10,7 +10,7 @@ import { INDENT } from "../../lib/constants.js";
 /* The plan tree panel: zoom, undo/redo, quick add, the rows with their
    keyboard editing, and the dialogs a row opens. ws comes from useWorkspace,
    plan from usePlan. */
-export function PlanPanel({ C, font, ws, plan, addRef, isPhone, isNarrow, phoneVisible,
+export function PlanPanel({ C, font, display, ws, plan, addRef, isPhone, isNarrow, phoneVisible,
   notifState, onEnableReminders }) {
   const { nodes, activeTaskId, setActiveTaskId, undo, redo } = ws;
   const { focusId, setFocusId, editingId, setEditingId, editSeq, byParent, nodeById, progressOf,
@@ -32,6 +32,9 @@ export function PlanPanel({ C, font, ws, plan, addRef, isPhone, isNarrow, phoneV
     <section className="card" aria-label="Plan" style={{ padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
       ...(isPhone ? { display: phoneVisible ? "block" : "none" } : {}) }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, minHeight: 32 }}>
+        {!focusId && (
+          <h2 style={{ margin: 0, fontFamily: display, fontWeight: 700, fontSize: 15 }}>Plan</h2>
+        )}
         {focusId && (
           <button onClick={zoomOut} title="Back up one level (Esc)"
             className="btn" style={{ padding: "6px 12px", minWidth: 0, overflow: "hidden",
@@ -64,7 +67,7 @@ export function PlanPanel({ C, font, ws, plan, addRef, isPhone, isNarrow, phoneV
           nest it as deep as you like later.
         </div>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {visibleRows.map(({ n, depth }) => (
           <React.Fragment key={n.id}>
             <NodeRow n={n} C={C} font={font} depth={depth}

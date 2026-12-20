@@ -52,14 +52,14 @@ export function HabitSchedule({ C, font, habit, loc, onChange, onNeedLocation })
       {mode === "quality" && (
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
           {MARK_ORDER.map((m) => (
-            <span key={m} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: C.muted }}>
+            <span key={m} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: C.muted }}>
               <span style={{ width: 13, height: 13, borderRadius: "50%", background: markColor(C, m),
                 color: C.accentInk, fontSize: 9, lineHeight: 1, display: "flex",
                 alignItems: "center", justifyContent: "center" }}>{MARKS[m].glyph}</span>
               {MARKS[m].label}
             </span>
           ))}
-          <span style={{ fontSize: 11, color: C.muted, opacity: 0.85 }}>
+          <span style={{ fontSize: 12, color: C.muted, opacity: 0.85 }}>
             — missed still counts as answered, so it won't keep reminding you.
           </span>
         </div>

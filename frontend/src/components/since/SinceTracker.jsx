@@ -27,7 +27,7 @@ function SinceRow({ C, font, item, log, compact, onReset, pending, onArm, onCanc
           <span style={{ fontSize: 14, fontWeight: 500, overflow: "hidden",
             textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
           {s.isRecord && (
-            <span style={{ fontSize: 11, fontWeight: 600, color: C.accent, flexShrink: 0,
+            <span style={{ fontSize: 12, fontWeight: 600, color: C.accent, flexShrink: 0,
               border: `1px solid ${C.accent}`, borderRadius: 5, padding: "1px 6px" }}>record</span>
           )}
         </div>

@@ -4,7 +4,7 @@ import { parseMoney, centsToInput, money } from "../../lib/budget/money.js";
 import { DEFAULT_PAYCHECK, splitAmount, splitTotal } from "../../lib/budget/paycheck.js";
 import { fieldStyle, smallBtn } from "./BudgetForms.jsx";
 
-const label = (C) => ({ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" });
+const label = (C) => ({ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" });
 
 /**
  * The recurring-paycheck config: which days of the month it lands, how much on
@@ -100,7 +100,7 @@ export function PaycheckManager({ C, font, accounts, initial, onSave, onClose })
       <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
         <span style={{ fontSize: 12, color: C.muted }}>Split into</span>
         <div style={{ flex: 1 }} />
-        <span style={{ fontSize: 11, fontWeight: 700, color: pctOff ? C.amber : C.muted }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: pctOff ? C.amber : C.muted }}>
           {round(pct)}% of 100%
         </span>
       </div>
@@ -126,7 +126,7 @@ export function PaycheckManager({ C, font, accounts, initial, onSave, onClose })
       {/* What the config actually produces, in cents, before anything is written. */}
       {parsed.splits.length > 0 && parsed.pay_days.some((p) => p.amount_cents > 0) && (
         <div style={{ background: C.bg, borderRadius: 10, padding: "11px 13px", marginBottom: 16 }}>
-          <div style={{ fontSize: 11, color: C.muted, marginBottom: 7 }}>Each payday deposits</div>
+          <div style={{ fontSize: 12, color: C.muted, marginBottom: 7 }}>Each payday deposits</div>
           {parsed.pay_days.filter((p) => p.amount_cents > 0).map((p) => (
             <div key={p.day} style={{ marginBottom: 6 }}>
               <div style={{ fontSize: 12, marginBottom: 3 }}>

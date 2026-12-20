@@ -54,14 +54,14 @@ export function Heatmap({ C, completions }) {
           {/* month labels */}
           <div style={{ display: "flex", marginLeft: 30, height: 16 }}>
             {monthLabels.map((m, i) => (
-              <div key={i} style={{ width: colW, fontSize: 10, color: C.muted, whiteSpace: "nowrap", overflow: "visible", position: "relative" }}>{m}</div>
+              <div key={i} style={{ width: colW, fontSize: 12, color: C.muted, whiteSpace: "nowrap", overflow: "visible", position: "relative" }}>{m}</div>
             ))}
           </div>
           <div style={{ display: "flex" }}>
             {/* day labels */}
             <div style={{ width: 30, display: "flex", flexDirection: "column", gap, paddingTop: 0 }}>
               {["", "Mon", "", "Wed", "", "Fri", ""].map((d, i) => (
-                <div key={i} style={{ height: cell, fontSize: 9, color: C.muted, lineHeight: `${cell}px` }}>{d}</div>
+                <div key={i} style={{ height: cell, fontSize: 12, color: C.muted, lineHeight: `${cell}px` }}>{d}</div>
               ))}
             </div>
             {/* grid */}
@@ -86,10 +86,10 @@ export function Heatmap({ C, completions }) {
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
         <span style={{ fontSize: 12, color: C.muted }}>{totalContribs} contribution{totalContribs !== 1 ? "s" : ""} in the last year</span>
         <div style={{ flex: 1 }} />
-        <span style={{ fontSize: 11, color: C.muted }}>Less</span>
+        <span style={{ fontSize: 12, color: C.muted }}>Less</span>
         <div style={{ width: cell, height: cell, borderRadius: 3, background: C.heatEmpty }} />
         {C.heatRamp.map((c, i) => <div key={i} style={{ width: cell, height: cell, borderRadius: 3, background: c }} />)}
-        <span style={{ fontSize: 11, color: C.muted }}>More</span>
+        <span style={{ fontSize: 12, color: C.muted }}>More</span>
       </div>
     </div>
   );

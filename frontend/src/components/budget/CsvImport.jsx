@@ -117,7 +117,7 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
         ) : (
           <>
             <div style={{ marginBottom: 12 }}>
-              <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+              <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
                 Import into
               </span>
               <select value={accountId} onChange={(e) => setAccountId(e.target.value)} style={f}>
@@ -164,17 +164,17 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>Date</span>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>Date</span>
             {pick("date")}
           </div>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>Payee</span>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>Payee</span>
             {pick("payee", true)}
           </div>
         </div>
 
         <div style={{ marginBottom: 12 }}>
-          <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+          <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
             Amount — one signed column
           </span>
           {pick("amount", true)}
@@ -182,13 +182,13 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
               …or Debit
             </span>
             {pick("debit", true)}
           </div>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
               …and Credit
             </span>
             {pick("credit", true)}
@@ -197,13 +197,13 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
               Direction — for exports whose amounts have no sign
             </span>
             {pick("direction", true)}
           </div>
           <div>
-            <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+            <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
               Status — to hold back pending rows
             </span>
             {pick("status", true)}
@@ -211,7 +211,7 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
         </div>
 
         <div style={{ marginBottom: 12 }}>
-          <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+          <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
             Running balance — optional, used to set this account's opening balance
           </span>
           {pick("balance", true)}
@@ -224,14 +224,14 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
             Flip signs — my export writes spending as positive
           </label>
           {flipAuto && (
-            <span style={{ fontSize: 11, color: C.accent }}>
+            <span style={{ fontSize: 12, color: C.accent }}>
               set automatically — this file's payment rows are negative
             </span>
           )}
         </div>
 
         <div style={{ background: C.bg, borderRadius: 8, padding: 12, marginBottom: 14 }}>
-          <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>First data row</div>
+          <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>First data row</div>
           <div style={{ fontSize: 12, fontFamily: font, wordBreak: "break-all" }}>
             {sample.map((cell, i) => (
               <span key={i} style={{ marginRight: 10,
@@ -279,7 +279,7 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
         </div>
 
         <div style={{ marginBottom: 12 }}>
-          <span style={{ fontSize: 11, color: C.muted, marginBottom: 4, display: "block" }}>
+          <span style={{ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" }}>
             Treat as transfers, not income or spending — {transferCount} of {drafts.length} rows match
           </span>
           <input value={transferText} onChange={(e) => retag(e.target.value)}
@@ -311,7 +311,7 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
                 onClick={() => setDrafts(drafts.map((x, j) => (
                   j === i ? { ...x, kind: x.kind === "transfer" ? "normal" : "transfer" } : x)))}
                 title={d.kind === "transfer" ? "Counted as a transfer" : "Counted as income or spending"}
-                style={{ ...btn, flexShrink: 0, padding: "2px 7px", fontSize: 11,
+                style={{ ...btn, flexShrink: 0, padding: "2px 7px", fontSize: 12,
                   border: `1px solid ${d.kind === "transfer" ? C.accent : C.border}`,
                   color: d.kind === "transfer" ? C.accent : C.muted }}>⇄</button>
               <span style={{ fontSize: 12, fontVariantNumeric: "tabular-nums", flexShrink: 0,
@@ -348,7 +348,7 @@ export function CsvImport({ C, font, accounts, onCheckDuplicates, onImport, onCl
             Back
           </button>
           <div style={{ flex: 1 }} />
-          <span style={{ fontSize: 11, color: C.muted }}>Everything lands unassigned — sort it after.</span>
+          <span style={{ fontSize: 12, color: C.muted }}>Everything lands unassigned — sort it after.</span>
         </div>
       </div>
     );

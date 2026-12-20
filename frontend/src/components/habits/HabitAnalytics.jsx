@@ -100,7 +100,7 @@ export function HabitAnalytics({ C, font, display, habits, log, isPhone }) {
               <span style={{ fontSize: 14 }}>{r.habit.icon}</span>
               <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 500, overflow: "hidden",
                 textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.habit.name}</span>
-              {r.atRisk && <span style={{ fontSize: 11, color: C.amber, border: `1px solid ${C.amber}`,
+              {r.atRisk && <span style={{ fontSize: 12, color: C.amber, border: `1px solid ${C.amber}`,
                 borderRadius: 5, padding: "1px 6px" }}>at risk</span>}
               <span style={{ fontSize: 13, fontWeight: 600 }}>{pctOf(r)}%</span>
             </div>
@@ -123,7 +123,7 @@ export function HabitAnalytics({ C, font, display, habits, log, isPhone }) {
     );
   }
 
-  const th = { textAlign: "left", fontSize: 11, fontWeight: 600, color: C.muted, padding: "0 10px 8px 0" };
+  const th = { textAlign: "left", fontSize: 12, fontWeight: 600, color: C.muted, padding: "0 10px 8px 0" };
   const td = { padding: "10px 10px 10px 0", fontSize: 13, borderTop: `1px solid ${C.border}` };
 
   return (
@@ -144,7 +144,7 @@ export function HabitAnalytics({ C, font, display, habits, log, isPhone }) {
             <tr key={r.habit.id}>
               <td style={td}>
                 <span style={{ marginRight: 7 }}>{r.habit.icon}</span>{r.habit.name}
-                {r.atRisk && <span style={{ marginLeft: 8, fontSize: 11, color: C.amber,
+                {r.atRisk && <span style={{ marginLeft: 8, fontSize: 12, color: C.amber,
                   border: `1px solid ${C.amber}`, borderRadius: 5, padding: "1px 6px" }}>at risk</span>}
               </td>
               <td style={td}>

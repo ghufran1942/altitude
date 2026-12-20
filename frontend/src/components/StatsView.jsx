@@ -19,14 +19,14 @@ export function StatsView({ C, sessions, nodeById, streak }) {
       <div style={{ display: "flex", gap: 8, alignItems: "flex-end", height: 100, marginBottom: 6 }}>
         {days.map((d) => (
           <div key={d.key} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
-            <div style={{ fontSize: 11, color: C.muted }}>{d.count || ""}</div>
+            <div style={{ fontSize: 12, color: C.muted }}>{d.count || ""}</div>
             <div style={{ width: "100%", borderRadius: "4px 4px 0 0", background: C.accent,
               height: `${(d.count / max) * 70}px`, minHeight: d.count ? 4 : 1, opacity: d.count ? 1 : 0.15 }} />
           </div>
         ))}
       </div>
       <div style={{ display: "flex", gap: 8, marginBottom: 18 }}>
-        {days.map((d) => <div key={d.key} style={{ flex: 1, textAlign: "center", fontSize: 11, color: C.muted }}>{d.label}</div>)}
+        {days.map((d) => <div key={d.key} style={{ flex: 1, textAlign: "center", fontSize: 12, color: C.muted }}>{d.label}</div>)}
       </div>
 
       <div style={{ fontSize: 13, color: C.muted, marginBottom: 8 }}>Most-focused tasks</div>

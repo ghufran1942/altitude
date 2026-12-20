@@ -17,6 +17,7 @@
 .app .row:hover .grip { opacity: 1; }
 .app .grip { opacity: 0; transition: opacity .15s; }
 .app .grip:active { cursor: grabbing; }
+.app .row.item:hover { background: var(--c-surface2); }
 @media (hover: none) { .app .rowActions, .app .grip { opacity: 1; } }
 
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
@@ -36,6 +37,14 @@
 }
 .btn.primary { border-color: var(--c-accent); background: var(--c-accent); color: var(--c-accent-ink); }
 .btn.icon { padding: 6px 10px; font-size: 12px; }
+
+/* One entry of a drop-down menu: a plain row, highlighted on hover. */
+.menuItem {
+  display: block; width: 100%; text-align: left; font-family: var(--font-body); font-size: 13px;
+  font-weight: 500; padding: 8px 12px; border: none; border-radius: 8px; background: none;
+  color: var(--c-ink); cursor: pointer;
+}
+.menuItem:hover { background: var(--c-surface2); }
 
 .card { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 14px; }
 

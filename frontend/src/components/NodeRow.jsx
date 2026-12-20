@@ -27,7 +27,7 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
     : dropPos === "inside" ? { boxShadow: `0 0 0 2px ${C.accent}` }
     : null;
 
-  const smallBtn = { fontFamily: font, fontSize: 11, fontWeight: 600, cursor: "pointer",
+  const smallBtn = { fontFamily: font, fontSize: 12, fontWeight: 600, cursor: "pointer",
     padding: "4px 8px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.surface, color: C.muted };
   const menuItem = { display: "block", width: "100%", textAlign: "left", fontFamily: font, fontSize: 13,
     padding: "8px 12px", background: "none", border: "none", cursor: "pointer", color: C.ink };
@@ -144,12 +144,16 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
 
   /* ---- item ---- */
   return (
-    <div className="row" data-node-id={n.id} onDoubleClick={onZoomIn} title="Double-click to zoom in"
+    /* A light row, no card: hover shows a background (base.css), the task
+       linked to the timer keeps a tint and an accent bar on the left. */
+    <div className="row item" data-node-id={n.id} onDoubleClick={onZoomIn} title="Double-click to zoom in"
       style={{ position: "relative", display: "flex", alignItems: "flex-start",
-        gap: compact ? 8 : 10, padding: compact ? "10px 8px" : "10px 12px",
+        gap: compact ? 8 : 10, padding: compact ? "8px 8px" : "8px 12px",
         marginLeft: pad, cursor: "pointer", opacity: dragging ? 0.4 : 1, userSelect: "none",
-        border: `1px solid ${isActive ? C.accent : C.border}`, borderRadius: 10,
-        background: isActive ? (C.bg === "#101820" ? "#152a25" : "#F0F7F5") : C.surface, ...dropStyle }}>
+        borderRadius: 8,
+        ...(isActive ? { background: C.bg === "#101820" ? "#152a25" : "#F0F7F5",
+          boxShadow: `inset 3px 0 0 ${C.accent}` } : {}),
+        ...dropStyle }}>
       <div style={{ display: "flex", alignItems: "center", gap: compact ? 6 : 8, paddingTop: 1, flexShrink: 0 }}>
         {grip}
         {caret}
@@ -172,7 +176,7 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
             style={{ fontSize: 14, fontWeight: 500, textDecoration: done ? "line-through" : "none",
             color: done ? C.muted : C.ink, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             {n.title}
-            {p && <span style={{ fontSize: 11, color: C.muted }}>{p.done}/{p.total} · {pct}%</span>}
+            {p && <span style={{ fontSize: 12, color: C.muted }}>{p.done}/{p.total} · {pct}%</span>}
           </div>
         )}
         {n.deadline && !editing && (

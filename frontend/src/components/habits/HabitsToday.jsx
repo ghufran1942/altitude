@@ -43,7 +43,6 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
 
   const stepBtn = { fontFamily: font, fontSize: 13, fontWeight: 600, cursor: "pointer", padding: "4px 10px",
     borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.ink };
-  const weekendBg = C.bg === "#101820" ? "#141D26" : "#F4F7F9";
 
   const row = (cells) => (
     <div style={{ display: "grid", gridTemplateColumns: "132px repeat(3, 1fr)", gap: 14, alignItems: "center" }}>
@@ -91,7 +90,7 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
 
       {graded.length > 0 && (
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap",
-          fontSize: 11, color: C.muted, marginBottom: 10 }}>
+          fontSize: 12, color: C.muted, marginBottom: 10 }}>
           {MARK_KEYS.map((m) => (
             <span key={m} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <span style={{ width: 13, height: 13, borderRadius: "50%", background: markColor(C, m),
@@ -114,10 +113,13 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
             <div key="sp" />,
             ...weeks.map((wk, wi) => (
               <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
+                {/* The dates are shown once, here; the cells below are plain dots. */}
                 {WD.map((d, di) => (
-                  <div key={di} style={{ fontSize: 10, textAlign: "center",
+                  <div key={di} style={{ fontSize: 12, lineHeight: 1.3, textAlign: "center",
                     color: wk[di] === today ? C.ink : C.muted,
-                    fontWeight: wk[di] === today ? 700 : 400 }}>{d}</div>
+                    fontWeight: wk[di] === today ? 700 : 400 }}>
+                    {d}<br />{wk[di].slice(8).replace(/^0/, "")}
+                  </div>
                 ))}
               </div>
             )),
@@ -152,7 +154,7 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
                     textDecoration: on ? "line-through" : "none", color: on ? C.muted : C.ink,
                     overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.name}</span>
                   {due && (
-                    <span style={{ fontSize: 10, lineHeight: 1.2, fontVariantNumeric: "tabular-nums",
+                    <span style={{ fontSize: 12, lineHeight: 1.2, fontVariantNumeric: "tabular-nums",
                       color: missed ? C.amber : C.muted, whiteSpace: "nowrap" }}>
                       {fmtTime(due)}
                       {(h.reminders?.length || 0) > 0 && <span style={{ opacity: 0.8 }}> · 🔔{h.reminders.length}</span>}
@@ -172,28 +174,25 @@ export function HabitsToday({ C, font, display, habits, log, dateKey, onShift, o
                   name,
                   ...weeks.map((wk, wi) => (
                     <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 3 }}>
-                      {wk.map((k, di) => {
+                      {wk.map((k) => {
                         const future = k > today;
                         const cellOn = !future && doneOn(log, k, h.id);
                         const cellMark = future ? null : markOn(log, k, h.id);
                         const cellShade = quality && cellMark && cellMark !== true ? cellMark : null;
                         const fill = cellShade ? markColor(C, cellShade) : cellOn ? C.accent : null;
+                        // A 28 px button (the click target) around a 16 px dot.
                         return (
                           <button key={k} disabled={future} onClick={() => onToggle(h.id, k)}
                             title={`${h.name} · ${k}${cellShade ? ` · ${MARKS[cellShade].label}` : ""}`}
                             aria-label={`${h.name} on ${k}${cellShade ? `, ${MARKS[cellShade].label}` : ""}`}
                             aria-pressed={cellOn}
-                            style={{ width: "100%", maxWidth: 30, aspectRatio: "1 / 1", justifySelf: "center",
-                              borderRadius: "50%", padding: 0, fontFamily: font, fontSize: 10,
-                              fontWeight: k === today ? 700 : 400,
-                              display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1,
-                              cursor: future ? "default" : "pointer",
-                              border: future ? `1px dashed ${C.border}` : `1px solid ${fill || C.border}`,
-                              background: fill || (di >= 5 ? weekendBg : "transparent"),
-                              color: future ? "transparent" : fill ? C.accentInk : C.muted,
-                              opacity: future ? 0.45 : 1,
-                              boxShadow: k === today ? `0 0 0 1.5px ${C.accent}` : "none" }}>
-                            {k.slice(8).replace(/^0/, "")}
+                            style={{ width: 28, height: 28, justifySelf: "center", padding: 0, border: "none",
+                              background: "none", display: "flex", alignItems: "center", justifyContent: "center",
+                              cursor: future ? "default" : "pointer" }}>
+                            <span style={{ width: 16, height: 16, borderRadius: "50%",
+                              background: fill || (future ? "transparent" : C.ringTrack),
+                              border: future ? `1px dashed ${C.border}` : "none",
+                              boxShadow: k === today ? `0 0 0 2px ${C.surface}, 0 0 0 3.5px ${C.accent}` : "none" }} />
                           </button>
                         );
                       })}

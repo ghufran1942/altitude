@@ -106,7 +106,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
           onUnlink={() => ws.setActiveTaskId(null)} sessions={ws.sessions} distractRef={distractRef}
           onPark={(text) => ws.setDistractions((d) => [{ id: uid(), ts: Date.now(), text }, ...d])}
           quote={QUOTES[quoteIdx]} onNextQuote={nextQuote} />
-        <PlanPanel C={C} font={font} ws={ws} plan={plan} addRef={addRef}
+        <PlanPanel C={C} font={font} display={display} ws={ws} plan={plan} addRef={addRef}
           isPhone={isPhone} isNarrow={isNarrow} phoneVisible={mobileTab === "goals"}
           notifState={notifState} onEnableReminders={enableReminders} />
       </main>

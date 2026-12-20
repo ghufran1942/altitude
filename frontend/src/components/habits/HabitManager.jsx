@@ -77,7 +77,7 @@ export function HabitManager({ C, font, habits, onChange, onLoadDemo, onClearHis
       </div>
       <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 18, paddingTop: 16 }}>
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
-          Demo data{isDemo && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: C.amber,
+          Demo data{isDemo && <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 600, color: C.amber,
             border: `1px solid ${C.amber}`, borderRadius: 5, padding: "1px 6px" }}>active</span>}
         </div>
         {!allowDemo ? (
