@@ -21,13 +21,13 @@ export function TimerPanel({ C, display, timer, isPhone, phoneVisible, activeTas
   }, [sessions]);
 
   return (
-    <section className="timerPanel card" style={{
+    <section className="timerPanel card" aria-label="Timer" style={{
       padding: 22, alignSelf: "start", position: "sticky", top: 78,
       ...(isPhone ? { display: phoneVisible ? "block" : "none" } : {}),
     }}>
-      <div style={{ display: "flex", gap: 6, marginBottom: 18 }}>
+      <div role="group" aria-label="Timer phase" style={{ display: "flex", gap: 6, marginBottom: 18 }}>
         {[["work", "Focus"], ["short", "Short break"], ["long", "Long break"]].map(([p, label]) => (
-          <button key={p} onClick={() => timer.switchPhase(p)}
+          <button key={p} onClick={() => timer.switchPhase(p)} aria-pressed={timer.phase === p}
             className="btn" style={{ flex: 1, padding: "7px 4px", fontSize: 12,
               background: timer.phase === p ? C.accent : "transparent",
               color: timer.phase === p ? C.accentInk : C.muted,
@@ -66,7 +66,7 @@ export function TimerPanel({ C, display, timer, isPhone, phoneVisible, activeTas
         <div style={{ background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 10,
           padding: "10px 12px", fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
           {timer.banner.text}
-          <button onClick={timer.dismissBanner} className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
+          <button onClick={timer.dismissBanner} aria-label="Dismiss message" className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
         </div>
       )}
 
@@ -103,7 +103,7 @@ export function TimerPanel({ C, display, timer, isPhone, phoneVisible, activeTas
       <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14, fontSize: 13, color: C.muted,
         fontStyle: "italic", display: "flex", gap: 8, alignItems: "center" }}>
         <span style={{ flex: 1 }}>“{quote}”</span>
-        <button className="btn icon" style={{ fontStyle: "normal" }} onClick={onNextQuote}>↻</button>
+        <button className="btn icon" style={{ fontStyle: "normal" }} onClick={onNextQuote} aria-label="Next quote">↻</button>
       </div>
     </section>
   );

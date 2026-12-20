@@ -120,7 +120,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         habitStreak={tracking.habitStreak} habits={ws.habits} habitLog={ws.habitLog} />
 
       {/* budget (local-only when signed out) */}
-      <div style={{ maxWidth: 1200, margin: "0 auto",
+      <div role="region" aria-label="Budget" style={{ maxWidth: 1200, margin: "0 auto",
         paddingLeft: 20, paddingRight: 20, paddingBottom: 28, paddingTop: isPhone ? 20 : 0,
         ...(isPhone ? { display: mobileTab === "budget" ? "block" : "none" } : {}) }}>
         <BudgetView {...theme} userId={userId} isPhone={isPhone} isNarrow={isNarrow}

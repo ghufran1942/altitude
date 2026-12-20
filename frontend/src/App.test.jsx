@@ -60,7 +60,7 @@ describe("plan tree", () => {
     await user.click(screen.getByRole("button", { name: /Undo check/ }));
     expect(within(rowOf("Task A")).getByRole("button", { name: "Mark done" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "↷" }));
+    await user.click(screen.getByRole("button", { name: "Redo" }));
     expect(within(rowOf("Task A")).getByRole("button", { name: "Mark not done" })).toBeInTheDocument();
   });
 
@@ -76,10 +76,10 @@ describe("plan tree", () => {
 
   it("deletes an item after confirmation", async () => {
     const user = await renderApp({ nodes: [{ id: "a", parentId: null, title: "Doomed", done: false }] });
-    await user.click(within(rowOf("Doomed")).getByRole("button", { name: "⋯" }));
+    await user.click(screen.getByRole("button", { name: "More actions for Doomed" }));
     await user.click(screen.getByRole("button", { name: "Delete" }));
-    expect(screen.getByText("Delete this item?")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete this item?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(screen.queryByText("Doomed")).not.toBeInTheDocument();
   });
 
@@ -155,10 +155,25 @@ describe("timer", () => {
   it("timer settings change the session length", async () => {
     const user = await renderApp();
     await user.click(screen.getByRole("button", { name: "Timer settings" }));
-    // Known issue: clearing the field snaps it back to 1, so typing over it
-    // gives "110". Set the value directly until the field is fixed.
-    fireEvent.change(screen.getByLabelText("Focus length (min)"), { target: { value: "10" } });
+    const input = screen.getByLabelText("Focus length (min)");
+    await user.clear(input);
+    await user.type(input, "10");
     expect(screen.getByRole("img", { name: "10:00 remaining" })).toBeInTheDocument();
+  });
+
+  it("an empty or too large length is corrected when the field loses focus", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    const input = screen.getByLabelText("Focus length (min)");
+    await user.clear(input);
+    expect(input).toHaveValue(null);          // empty while the user types
+    await user.tab();
+    expect(input).toHaveValue(25);            // back to the last valid value
+    await user.clear(input);
+    await user.type(input, "999");
+    await user.tab();
+    expect(input).toHaveValue(180);
+    expect(screen.getByRole("img", { name: "180:00 remaining" })).toBeInTheDocument();
   });
 });
 
@@ -209,8 +224,9 @@ describe("habits and trackers", () => {
     expect(screen.getByRole("button", { name: "Mark Read not done" })).toBeInTheDocument();
     await waitFor(() => expect(Object.values(saved()?.habitLog || {})[0]).toEqual({ "hb-read": true }));
 
-    const activity = screen.getByText("Activity").closest("section");
+    const activity = screen.getByRole("region", { name: "Activity" });
     await user.click(within(activity).getByRole("button", { name: "Habits" }));
+    expect(within(activity).getByRole("button", { name: "Habits" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/1d habit streak/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Undo habit/ }));
@@ -221,8 +237,8 @@ describe("habits and trackers", () => {
     const user = await renderApp({
       sinceItems: [{ id: "s1", name: "No sugar", icon: "🍬", order: 0, active: true, kind: "reset", createdAt: "2020-01-01" }],
     });
-    await user.click(screen.getByRole("button", { name: "Since" }));
-    const panel = () => screen.getByText("No sugar").closest("section");
+    const panel = () => screen.getByRole("region", { name: "Track" });
+    await user.click(within(panel()).getByRole("button", { name: "Since" }));
     await user.click(within(panel()).getByRole("button", { name: "Reset" }));
     await user.click(within(panel()).getByRole("button", { name: "Cancel" }));
     expect(saved()?.sinceLog ?? {}).toEqual({});
@@ -250,5 +266,51 @@ describe("dialogs", () => {
     await user.click(screen.getByRole("button", { name: "done" }));
     expect(screen.getByText("Nothing scheduled. Open a row's ⋯ menu → “Set deadline”.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deadlines" })).toBeInTheDocument();
+  });
+});
+
+describe("accessibility", () => {
+  it("each panel has a name, so same-named buttons can be told apart", async () => {
+    await renderApp();
+    for (const name of ["Timer", "Plan", "Track", "Activity", "Budget"])
+      expect(screen.getByRole("region", { name })).toBeInTheDocument();
+    const phase = screen.getByRole("group", { name: "Timer phase" });
+    expect(within(phase).getByRole("button", { name: "Focus" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("a dialog has a name, closes with Escape and gives focus back", async () => {
+    const user = await renderApp({ nodes: [
+      { id: "p", parentId: null, title: "Parent", done: false },
+      { id: "c", parentId: "p", title: "Inner", done: false },
+    ] });
+    fireEvent.doubleClick(rowOf("Parent"));                 // zoomed in: Escape would zoom out
+    const opener = screen.getByRole("button", { name: "Stats" });
+    await user.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Focus stats" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    expect(screen.getByText("Inner")).toBeInTheDocument();    // still zoomed in
+  });
+
+  it("Tab stays inside an open dialog", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Timer settings" });
+    for (let i = 0; i < 8; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+  });
+
+  it("phone tabs mark the current one", async () => {
+    setViewport(390);
+    const user = await renderApp();
+    const nav = screen.getByRole("navigation", { name: "Sections" });
+    await user.click(within(nav).getByRole("button", { name: "Budget" }));
+    expect(within(nav).getByRole("button", { name: "Budget" })).toHaveAttribute("aria-current", "page");
   });
 });
