@@ -25,7 +25,11 @@ import { attachPrayerHabits, demoHabitLog, doneOn, hasPrayerHabit, nextMark, see
 import { dueNow, pruneFired, upcomingFires } from "./lib/reminders.js";
 import { DEFAULT_PRAYER, prayerLoc } from "./lib/prayer/prayerTimes.js";
 import { counts, endOfSubtree, isHeading, migrateNodes, rollUp, seedNodes } from "./lib/tree.js";
-import { chime, uid } from "./lib/util.js";
+import { uid } from "./lib/util.js";
+import { useOutsideClick } from "./hooks/useOutsideClick.js";
+import { useTimer } from "./hooks/useTimer.js";
+import { useToasts } from "./hooks/useToasts.js";
+import { useViewport } from "./hooks/useViewport.js";
 import { fonts, palettes, themeFor, themeVars } from "./theme/tokens.js";
 
 /* ============================================================
@@ -96,13 +100,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   const [focusId, setFocusId] = useState(null);
 
-  // timer
-  const [phase, setPhase] = useState("work");
-  const [running, setRunning] = useState(false);
-  const [endsAt, setEndsAt] = useState(null);
-  const [remaining, setRemaining] = useState(DEFAULT_SETTINGS.work * 60);
-  const [cycleCount, setCycleCount] = useState(0);
-  const [banner, setBanner] = useState(null);
 
   const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * QUOTES.length));
 
@@ -130,12 +127,10 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   const [showDeadlines, setShowDeadlines] = useState(false);
 
   // reminders
-  const [toasts, setToasts] = useState([]);
   const [notifState, setNotifState] = useState(currentNotifState());
 
-  // mobile layout
-  const [isPhone, setIsPhone] = useState(false);
-  const [isNarrow, setIsNarrow] = useState(false);
+  const { isPhone, isNarrow } = useViewport();
+  const { toasts, pushToast, dismissToast } = useToasts();
   const [mobileTab, setMobileTab] = useState("focus"); // focus | track | activity | goals | budget
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
@@ -152,6 +147,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   const distractRef = useRef(null);
   const addRef = useRef(null);
   const saveTimer = useRef(null);
+  const setRemainingRef = useRef(null); // hydrate sets the focus length; the timer comes later
   const suppressSave = useRef(false); // skip the save that a remote hydrate triggers
   const nodesRef = useRef(nodes);
   const remindedRef = useRef(reminded);
@@ -177,7 +173,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
     setSinceItems(s?.sinceItems || []);
     setSinceLog(s?.sinceLog || {});
     setDark(!!s?.dark);
-    setRemaining((s?.settings?.work || DEFAULT_SETTINGS.work) * 60);
+    setRemainingRef.current((s?.settings?.work || DEFAULT_SETTINGS.work) * 60);
   }, []);
 
   const serialize = useCallback(
@@ -236,79 +232,16 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
     document.body.style.background = themeFor(dark).bg;
   }, [dark]);
 
-  /* ---------- breakpoints ---------- */
-  useEffect(() => {
-    // 1100px switches the page to tabs; 640px is where a tree row runs out of
-    // horizontal room and has to fold its buttons into the ⋯ menu
-    const wide = window.matchMedia("(max-width: 1100px)");
-    const narrow = window.matchMedia("(max-width: 640px)");
-    const on = () => { setIsPhone(wide.matches); setIsNarrow(narrow.matches); };
-    on();
-    [wide, narrow].forEach((mq) =>
-      mq.addEventListener ? mq.addEventListener("change", on) : mq.addListener(on));
-    return () => {
-      [wide, narrow].forEach((mq) =>
-        mq.removeEventListener ? mq.removeEventListener("change", on) : mq.removeListener(on));
-    };
-  }, []);
 
-  /* ---------- timer tick ---------- */
-  useEffect(() => {
-    if (!running || !endsAt) return;
-    const iv = setInterval(() => {
-      const left = Math.max(0, Math.round((endsAt - Date.now()) / 1000));
-      setRemaining(left);
-      if (left <= 0) {
-        clearInterval(iv);
-        onPhaseEnd();
-      }
-    }, 250);
-    return () => clearInterval(iv);
-  }, [running, endsAt]); // eslint-disable-line
-
-  const phaseDuration = useCallback(
-    (p) => (p === "work" ? settings.work : p === "short" ? settings.short : settings.long) * 60,
-    [settings]
-  );
-
-  function startTimer() {
-    setBanner(null);
-    setEndsAt(Date.now() + remaining * 1000);
-    setRunning(true);
-  }
-  function pauseTimer() { setRunning(false); setEndsAt(null); }
-  function resetTimer(p = phase) { setRunning(false); setEndsAt(null); setRemaining(phaseDuration(p)); }
-  function switchPhase(p) { setPhase(p); resetTimer(p); }
-  function skipPhase() { onPhaseEnd(true); }
-
-  function onPhaseEnd(skipped = false) {
-    setRunning(false);
-    setEndsAt(null);
-    if (!skipped) chime();
-    if (phase === "work") {
-      if (!skipped) {
-        setSessions((s) => [...s, { ts: Date.now(), dateKey: todayKey(), taskId: activeTaskId, minutes: settings.work }]);
-        setCompletions((c) => [...c, todayKey()]);
-      }
-      const nextCycles = cycleCount + 1;
-      setCycleCount(nextCycles);
-      const nextPhase = nextCycles % settings.cyclesToLong === 0 ? "long" : "short";
-      setPhase(nextPhase);
-      setRemaining(phaseDuration(nextPhase));
-      setBanner({
-        kind: "break",
-        text:
-          nextPhase === "long"
-            ? "Long break earned. Genuinely step away — stretch, water, window. The work will be here."
-            : "Break earned, no strings attached. Stand up, look far away, breathe. You did the thing.",
-      });
-    } else {
-      setPhase("work");
-      setRemaining(phaseDuration("work"));
-      setBanner({ kind: "work", text: "Fresh session ready when you are. Smallest next action first." });
-      setQuoteIdx((i) => (i + 1) % QUOTES.length);
-    }
-  }
+  /* ---------- timer ---------- */
+  const timer = useTimer(settings, {
+    onFocusDone: () => {
+      setSessions((s) => [...s, { ts: Date.now(), dateKey: todayKey(), taskId: activeTaskId, minutes: settings.work }]);
+      setCompletions((c) => [...c, todayKey()]);
+    },
+    onBreakDone: () => setQuoteIdx((i) => (i + 1) % QUOTES.length),
+  });
+  setRemainingRef.current = timer.setRemaining;
 
   /* ---------- hierarchy helpers ---------- */
   const byParent = useMemo(() => {
@@ -688,11 +621,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   }, [sessions]);
 
   /* ---------- reminders ---------- */
-  const pushToast = useCallback((t) => {
-    const id = uid();
-    setToasts((x) => [...x, { id, ...t }]);
-    setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), 10000);
-  }, []);
 
   const fireReminder = useCallback(
     (n, st) => {
@@ -795,6 +723,8 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   const soonCount = deadlineItems.filter((n) => deadlineState(n.deadline) === "soon").length;
 
   /* ---------- keyboard ---------- */
+  const keys = useRef({});
+  keys.current = { toggleTimer: timer.toggle, zoomOut };
   useEffect(() => {
     function onKey(e) {
       const mod = e.metaKey || e.ctrlKey;
@@ -809,30 +739,20 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (mod) return;
-      if (e.code === "Space") { e.preventDefault(); running ? pauseTimer() : startTimer(); }
+      if (e.code === "Space") { e.preventDefault(); keys.current.toggleTimer(); }
       else if (e.key === "d") { e.preventDefault(); distractRef.current?.focus(); }
       else if (e.key === "n") { e.preventDefault(); addRef.current?.focus(); }
-      else if (e.key === "Escape") { zoomOut(); } // the only way back up, now that the breadcrumb is gone
+      else if (e.key === "Escape") { keys.current.zoomOut(); } // the only way back up, now that the breadcrumb is gone
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, remaining, endsAt, zoomOut]); // eslint-disable-line
+  }, []);
 
-  // close row menu on outside click
-  useEffect(() => {
-    if (!openMenuId) return;
-    const close = () => setOpenMenuId(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [openMenuId]);
 
-  // close header (hamburger) menu on outside click
-  useEffect(() => {
-    if (!headerMenuOpen) return;
-    const close = () => setHeaderMenuOpen(false);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [headerMenuOpen]);
+  const closeRowMenu = useCallback(() => setOpenMenuId(null), []);
+  const closeHeaderMenu = useCallback(() => setHeaderMenuOpen(false), []);
+  useOutsideClick(!!openMenuId, closeRowMenu);
+  useOutsideClick(headerMenuOpen, closeHeaderMenu);
 
   /* ---------- distraction ---------- */
   const [distractText, setDistractText] = useState("");
@@ -845,10 +765,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   /* ---------- derived ---------- */
   const activeTask = activeTaskId ? nodeById.get(activeTaskId) : null;
-  const total = phaseDuration(phase);
-  const pct = total > 0 ? 1 - remaining / total : 0;
-  const mm = String(Math.floor(remaining / 60)).padStart(2, "0");
-  const ss = String(remaining % 60).padStart(2, "0");
 
   if (!loaded)
     return (
@@ -976,46 +892,46 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         }}>
           <div style={{ display: "flex", gap: 6, marginBottom: 18 }}>
             {[["work", "Focus"], ["short", "Short break"], ["long", "Long break"]].map(([p, label]) => (
-              <button key={p} onClick={() => switchPhase(p)}
+              <button key={p} onClick={() => timer.switchPhase(p)}
                 className="btn" style={{ flex: 1, padding: "7px 4px", fontSize: 12,
-                  background: phase === p ? C.accent : "transparent",
-                  color: phase === p ? C.accentInk : C.muted,
-                  border: phase === p ? `1px solid ${C.accent}` : `1px solid transparent`,
+                  background: timer.phase === p ? C.accent : "transparent",
+                  color: timer.phase === p ? C.accentInk : C.muted,
+                  border: timer.phase === p ? `1px solid ${C.accent}` : `1px solid transparent`,
                 }}>{label}</button>
             ))}
           </div>
 
           <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
-            <svg width="220" height="220" viewBox="0 0 220 220" role="img" aria-label={`${mm}:${ss} remaining`}>
+            <svg width="220" height="220" viewBox="0 0 220 220" role="img" aria-label={`${timer.clock} remaining`}>
               <circle cx="110" cy="110" r="96" fill="none" stroke={C.ringTrack} strokeWidth="10" />
               <circle cx="110" cy="110" r="96" fill="none"
-                stroke={phase === "work" ? C.accent : C.amber} strokeWidth="10" strokeLinecap="round"
-                strokeDasharray={2 * Math.PI * 96} strokeDashoffset={2 * Math.PI * 96 * (1 - pct)}
+                stroke={timer.phase === "work" ? C.accent : C.amber} strokeWidth="10" strokeLinecap="round"
+                strokeDasharray={2 * Math.PI * 96} strokeDashoffset={2 * Math.PI * 96 * (1 - timer.pct)}
                 transform="rotate(-90 110 110)" style={{ transition: "stroke-dashoffset .3s linear" }} />
               <text x="110" y="104" textAnchor="middle"
-                style={{ fontFamily: display, fontWeight: 700, fontSize: 44, fill: C.ink }}>{mm}:{ss}</text>
+                style={{ fontFamily: display, fontWeight: 700, fontSize: 44, fill: C.ink }}>{timer.clock}</text>
               <text x="110" y="132" textAnchor="middle" style={{ fontSize: 12, fill: C.muted }}>
-                {phase === "work" ? "focus session" : phase === "short" ? "short break" : "long break"}
+                {timer.phase === "work" ? "focus session" : timer.phase === "short" ? "short break" : "long break"}
               </text>
             </svg>
           </div>
 
           <div style={{ display: "flex", gap: 8, justifyContent: "center", marginBottom: 14 }}>
-            <button className="btn primary" style={{ minWidth: 96 }} onClick={running ? pauseTimer : startTimer}>
-              {running ? "Pause" : "Start"}
+            <button className="btn primary" style={{ minWidth: 96 }} onClick={timer.toggle}>
+              {timer.running ? "Pause" : "Start"}
             </button>
-            <button className="btn" onClick={() => resetTimer()}>Reset</button>
-            <button className="btn" onClick={skipPhase}>Skip</button>
+            <button className="btn" onClick={() => timer.reset()}>Reset</button>
+            <button className="btn" onClick={timer.skip}>Skip</button>
           </div>
           <div style={{ fontSize: 11, color: C.muted, textAlign: "center", marginBottom: 14 }}>
             Space start/pause · N new item · D log a distraction
           </div>
 
-          {banner && (
+          {timer.banner && (
             <div style={{ background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 10,
               padding: "10px 12px", fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
-              {banner.text}
-              <button onClick={() => setBanner(null)} className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
+              {timer.banner.text}
+              <button onClick={timer.dismissBanner} className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
             </div>
           )}
 
@@ -1343,8 +1259,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
                   onChange={(e) => {
                     const v = Math.max(1, parseInt(e.target.value) || 1);
                     setSettings((s) => ({ ...s, [k]: v }));
-                    if (!running && ((k === "work" && phase === "work") || (k === "short" && phase === "short") || (k === "long" && phase === "long")))
-                      setRemaining(v * 60);
+                    timer.lengthChanged(k, v);
                   }}
                   style={{ width: 80, padding: "6px 8px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.bg, color: C.ink, fontFamily: font }} />
               </label>
@@ -1419,7 +1334,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
                   <div style={{ fontWeight: 700, fontSize: 14 }}>{t.title}</div>
                   {t.body && <div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{t.body}</div>}
                 </div>
-                <button onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}
+                <button onClick={() => dismissToast(t.id)}
                   style={{ border: "none", background: "none", color: C.muted, cursor: "pointer", fontSize: 16, lineHeight: 1 }}>✕</button>
               </div>
             </div>
