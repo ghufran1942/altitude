@@ -1,0 +1,29 @@
+# Off-site copy, main server side. Gives the cloud server read-only access
+# to the backup folders of Altitude and AFFiNE over SSH. Setup: README.md.
+#   docker compose -f offsite/serve.yml up -d --build
+name: offsite-serve
+
+services:
+  serve:
+    build: .
+    image: altitude-offsite:local
+    command: ['/usr/local/bin/serve.sh']
+    environment:
+      PULL_PUBLIC_KEY: ${PULL_PUBLIC_KEY:?set PULL_PUBLIC_KEY in offsite/.env (the cloud server prints it)}
+      # Empty: the owner of the backup folders. Set it only on Docker Desktop.
+      SERVE_UID: ${SERVE_UID:-}
+    ports:
+      # The private tunnel address of this server (for example its Tailscale
+      # address). Never a public address.
+      - '${OFFSITE_LISTEN_ADDR:-127.0.0.1}:${OFFSITE_PORT:-2222}:2222'
+    volumes:
+      - ${ALTITUDE_BACKUP_DIR:-../deploy/backups}:/backups/altitude:ro
+      - ${AFFINE_BACKUP_DIR:-../affine/backups}:/backups/affine:ro
+      # SSH host key: kept, so the cloud server keeps trusting this server.
+      - ${SERVE_STATE_DIR:-./data/serve}:/keys
+    healthcheck:
+      test: ['CMD-SHELL', 'ssh-keyscan -p 2222 127.0.0.1 >/dev/null 2>&1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped

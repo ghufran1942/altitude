@@ -1,0 +1,124 @@
+# AFFiNE (notes and documents), self-hosted, as its own Compose project.
+# Based on the official template of AFFiNE v0.27.4:
+#   https://github.com/toeverything/AFFiNE/releases/download/v0.27.4/docker-compose.yml
+# Changes from it are marked "CHANGED". Setup and restore: README.md.
+name: affine
+
+x-affine-env: &affine-env
+  - REDIS_SERVER_HOST=redis
+  # CHANGED: with a password (official: none). Hex passwords are safe in a URL.
+  - DATABASE_URL=postgresql://affine:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in affine/.env}@postgres:5432/affine
+  # CHANGED: the search indexer is on (official: off), with Manticore Search.
+  - AFFINE_INDEXER_ENABLED=true
+  - AFFINE_INDEXER_SEARCH_PROVIDER=manticoresearch
+  - AFFINE_INDEXER_SEARCH_ENDPOINT=http://indexer:9308
+
+services:
+  affine:
+    # CHANGED: version, address and port come from .env. Published on
+    # 127.0.0.1 only (official: every interface); the Cloudflare Tunnel in
+    # ../tunnel/ gives it its public HTTPS address.
+    # CHANGED: a fixed version (official: stable, which moves with each release).
+    image: ghcr.io/toeverything/affine:${AFFINE_VERSION:-0.27.4}
+    ports:
+      - '${AFFINE_PUBLISH_ADDR:-127.0.0.1}:${AFFINE_PORT:-3010}:3010'
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      indexer:
+        condition: service_healthy
+      affine_migration:
+        condition: service_completed_successfully
+    volumes:
+      - ${AFFINE_DATA_DIR:-./data}/storage:/root/.affine/storage
+      - ${AFFINE_CONFIG_DIR:-./config}:/root/.affine/config
+    environment: *affine-env
+    restart: unless-stopped
+
+  # Runs the database migrations, then exits. The server starts after it.
+  affine_migration:
+    image: ghcr.io/toeverything/affine:${AFFINE_VERSION:-0.27.4}
+    volumes:
+      - ${AFFINE_DATA_DIR:-./data}/storage:/root/.affine/storage
+      - ${AFFINE_CONFIG_DIR:-./config}:/root/.affine/config
+    command: ['sh', '-c', 'node ./scripts/self-host-predeploy.js']
+    environment: *affine-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    # CHANGED: major version 8 (official: no tag). Fixes, but no major jumps.
+    image: redis:8
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # CHANGED: added. Search index for documents. The version is the one AFFiNE's
+  # own CI tests v0.27.4 with. Not backed up: AFFiNE rebuilds it from the
+  # database (restore.sh starts that rebuild).
+  indexer:
+    image: manticoresearch/manticore:${MANTICORE_VERSION:-10.1.0}
+    volumes:
+      - ${AFFINE_DATA_DIR:-./data}/manticore:/var/lib/manticore
+    ulimits:
+      nofile: { soft: 65535, hard: 65535 }
+    healthcheck:
+      test: ['CMD', 'mysql', '-h', '127.0.0.1', '-P', '9306', '-e', 'SHOW STATUS']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    volumes:
+      - ${AFFINE_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: affine
+      POSTGRES_DB: affine
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+      # CHANGED: password checks (scram-sha-256) in place of "trust", which let
+      # anything on the network log in as any user. Set only when the data
+      # folder is empty, at the first start.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in affine/.env}
+    healthcheck:
+      # CHANGED: over TCP. During first start the database answers on its
+      # socket before it is ready; the official socket check passes too early.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'affine', '-d', 'affine']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # CHANGED: added. Same backup as Altitude (../database/backup.sh): every
+  # BACKUP_EVERY_HOURS a pg_dump plus an archive of the uploaded files and the
+  # config, kept BACKUP_KEEP_DAYS days in BACKUP_DIR.
+  backup:
+    image: pgvector/pgvector:pg16
+    entrypoint: ['sh', '/usr/local/bin/backup.sh']
+    environment:
+      PGHOST: postgres
+      PGUSER: affine
+      PGDATABASE: affine
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in affine/.env}
+      BACKUP_NAME: affine
+      BACKUP_FILES: /files
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ../database/backup.sh:/usr/local/bin/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+      - ${AFFINE_DATA_DIR:-./data}/storage:/files/storage:ro
+      - ${AFFINE_CONFIG_DIR:-./config}:/files/config:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
