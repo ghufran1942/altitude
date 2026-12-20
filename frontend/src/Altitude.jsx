@@ -5,10 +5,7 @@ import { cancelAllReminders, currentNotifState, ensureChannel, fireNotification,
 import Auth from "./Auth.jsx";
 import { Heatmap } from "./components/Heatmap.jsx";
 import { Modal } from "./components/Modal.jsx";
-import { NodeRow } from "./components/NodeRow.jsx";
-import { QuickAdd } from "./components/QuickAdd.jsx";
 import { StatsView } from "./components/StatsView.jsx";
-import { DeadlineModal, MoveModal, ShrinkModal } from "./components/TaskModals.jsx";
 import { HabitAnalytics } from "./components/habits/HabitAnalytics.jsx";
 import { HabitManager } from "./components/habits/HabitManager.jsx";
 import { PrayerSettings } from "./components/habits/PrayerSettings.jsx";
@@ -17,19 +14,20 @@ import { HabitsToday } from "./components/habits/HabitsToday.jsx";
 import { SinceManager } from "./components/since/SinceManager.jsx";
 import { SinceTracker } from "./components/since/SinceTracker.jsx";
 import { BudgetView } from "./components/budget/BudgetView.jsx";
-import { DEFAULT_SETTINGS, INDENT, QUOTES } from "./lib/constants.js";
+import { DEFAULT_SETTINGS, QUOTES } from "./lib/constants.js";
 import { daysAgoKey, deadlineState, fmtDeadline, shiftKey, todayKey } from "./lib/dates.js";
-import { attachPrayerHabits, demoHabitLog, doneOn, hasPrayerHabit, nextMark, seedHabits, streakFrom,
+import { attachPrayerHabits, demoHabitLog, doneOn, hasPrayerHabit, nextMark, streakFrom,
   trackingMode } from "./lib/habits.js";
 import { dueNow, pruneFired, upcomingFires } from "./lib/reminders.js";
-import { DEFAULT_PRAYER, prayerLoc } from "./lib/prayer/prayerTimes.js";
-import { counts, endOfSubtree, isHeading, migrateNodes, rollUp, seedNodes } from "./lib/tree.js";
+import { prayerLoc } from "./lib/prayer/prayerTimes.js";
 import { uid } from "./lib/util.js";
 import { useOutsideClick } from "./hooks/useOutsideClick.js";
 import { useTimer } from "./hooks/useTimer.js";
 import { useToasts } from "./hooks/useToasts.js";
 import { useViewport } from "./hooks/useViewport.js";
 import { useWorkspace } from "./hooks/useWorkspace.js";
+import { usePlan } from "./hooks/usePlan.js";
+import { PlanPanel } from "./components/plan/PlanPanel.jsx";
 import { fonts, palettes, themeFor, themeVars } from "./theme/tokens.js";
 
 /* ============================================================
@@ -82,33 +80,22 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   const setRemainingRef = useRef(null); // hydrate sets the focus length; the timer comes later
   const ws = useWorkspace(userId, {
     onHydrate: (s) => setRemainingRef.current((s?.settings?.work || DEFAULT_SETTINGS.work) * 60),
-    onHistoryJump: () => setEditingId(null),
+    onHistoryJump: () => plan.setEditingId(null), // plan is set below, before any undo can run
   });
-  const { loaded, dark, setDark, nodes, setNodes, sessions, setSessions, completions, setCompletions,
+  const { loaded, dark, setDark, nodes, sessions, setSessions, completions, setCompletions,
     distractions, setDistractions, settings, setSettings, activeTaskId, setActiveTaskId,
     reminded, setReminded, habits, setHabits, habitLog, setHabitLog, demoHabits, setDemoHabits,
     prayer, setPrayer, firedReminders, setFiredReminders, sinceItems, setSinceItems, sinceLog,
     setSinceLog, snapshot, undo, redo } = ws;
+  const plan = usePlan(ws);
+  const { setFocusId, nodeById, zoomOut, toggleDone } = plan;
 
-  const [focusId, setFocusId] = useState(null);
 
   const [quoteIdx, setQuoteIdx] = useState(() => Math.floor(Math.random() * QUOTES.length));
 
   // modals / menus
-  const [shrinkTarget, setShrinkTarget] = useState(null);
-  const [deadlineTarget, setDeadlineTarget] = useState(null);
-  const [moveTarget, setMoveTarget] = useState(null);
-  const [confirmDelete, setConfirmDelete] = useState(null);
-  const [openMenuId, setOpenMenuId] = useState(null);
-  const [addChildTo, setAddChildTo] = useState(null);
-  const [dragId, setDragId] = useState(null);
-  const [dropAt, setDropAt] = useState(null); // { id, pos }
-  // the live drag is mirrored in a ref: pointerup must not read stale state
-  const drag = useRef({ id: null, drop: null, spring: null, springId: null });
 
 
-  const [editingId, setEditingId] = useState(null);
-  const [editSeq, setEditSeq] = useState(0); // bumped to pull focus back after a structural edit
   const [showLog, setShowLog] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -154,282 +141,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
     onBreakDone: () => setQuoteIdx((i) => (i + 1) % QUOTES.length),
   });
   setRemainingRef.current = timer.setRemaining;
-
-  /* ---------- hierarchy helpers ---------- */
-  const byParent = useMemo(() => {
-    const m = new Map();
-    nodes.forEach((n) => {
-      if (!m.has(n.parentId)) m.set(n.parentId, []);
-      m.get(n.parentId).push(n);
-    });
-    return m;
-  }, [nodes]);
-
-  const nodeById = useMemo(() => {
-    const m = new Map();
-    nodes.forEach((n) => m.set(n.id, n));
-    return m;
-  }, [nodes]);
-
-  /* Progress counts DIRECT children only — a half-finished subtree still reads
-     as one unchecked child. Leaves get no bar at all. */
-  const progressOf = useCallback(
-    (id) => {
-      const kids = (byParent.get(id) || []).filter((k) => counts(k, byParent));
-      if (!kids.length) return null;
-      return { done: kids.filter((k) => k.done).length, total: kids.length };
-    },
-    [byParent]
-  );
-
-  /* The tree, flattened to rows in display order. Depth is derived from the
-     parent chain, so nesting has no ceiling. Collapsed nodes hide their subtree. */
-  const visibleRows = useMemo(() => {
-    const rows = [];
-    (function walk(parentId, depth) {
-      (byParent.get(parentId) || []).forEach((n) => {
-        rows.push({ n, depth });
-        if (n.expanded) walk(n.id, depth + 1); // condensed by default — open on demand
-      });
-    })(focusId, 0);
-    return rows;
-  }, [byParent, focusId]);
-
-  const zoomOut = useCallback(
-    () => setFocusId((f) => (f ? nodeById.get(f)?.parentId ?? null : null)),
-    [nodeById]
-  );
-
-  const descendantsOf = useCallback((id) => {
-    const set = new Set([id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      nodes.forEach((n) => {
-        if (n.parentId && set.has(n.parentId) && !set.has(n.id)) { set.add(n.id); grew = true; }
-      });
-    }
-    return set;
-  }, [nodes]);
-
-
-  function addNodes(parentId, titles, type = "item") {
-    const clean = titles.map((t) => t.trim()).filter(Boolean);
-    if (!clean.length) return;
-    snapshot(clean.length > 1 ? "add items" : "add");
-    const made = clean.map((t) => ({ id: uid(), parentId, title: t, done: false, deadline: null,
-      ...(type === "heading" ? { type: "heading" } : {}) }));
-    // adding an open item under a finished parent re-opens the parent, via rollUp
-    setNodes((ns) => rollUp([...ns.map((n) => (n.id === parentId ? { ...n, expanded: true } : n)), ...made]));
-  }
-  function addNode(parentId, title, type = "item") {
-    addNodes(parentId, [title], type);
-  }
-  function toggleExpand(id, deep = false) {
-    const next = !nodeById.get(id)?.expanded;
-    const scope = deep ? descendantsOf(id) : new Set([id]);
-    setNodes((ns) => ns.map((n) => (scope.has(n.id) ? { ...n, expanded: next } : n)));
-  }
-  function renameNode(id, title) {
-    if (nodeById.get(id)?.title === title) return;
-    snapshot("rename");
-    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, title } : n)));
-  }
-  function deleteNode(id, quiet = false) {
-    const toKill = descendantsOf(id);
-    if (!quiet) snapshot(toKill.size > 1 ? "delete branch" : "delete");
-    setNodes((ns) => rollUp(ns.filter((n) => !toKill.has(n.id))));
-    if (toKill.has(activeTaskId)) setActiveTaskId(null);
-    if (toKill.has(focusId)) setFocusId(nodeById.get(id)?.parentId ?? null);
-    setReminded((r) => {
-      const c = { ...r };
-      toKill.forEach((k) => delete c[k]);
-      return c;
-    });
-  }
-  function toggleDone(id) {
-    const n = nodeById.get(id);
-    if (!n) return;
-    const newDone = !n.done;
-    const sub = descendantsOf(id); // includes id itself
-    snapshot(newDone ? "check" : "uncheck");
-
-    /* The heatmap should measure work, not clicks. Only leaf items that actually
-       flip state count — parents are containers, and headings aren't work. Each
-       one carries a doneAt so unchecking can retract the right day's entry. */
-    const flipped = [...sub]
-      .map((k) => nodeById.get(k))
-      .filter((x) => x && !isHeading(x) && !(byParent.get(x.id) || []).length && !!x.done !== newDone);
-    const flippedIds = new Set(flipped.map((x) => x.id));
-    const stamp = new Date().toISOString();
-
-    setNodes((ns) => rollUp(ns.map((x) => {
-      if (!sub.has(x.id)) return x;
-      if (!flippedIds.has(x.id)) return { ...x, done: newDone };
-      return newDone ? { ...x, done: true, doneAt: stamp } : { ...x, done: false, doneAt: null };
-    })));
-
-    if (newDone) {
-      const key = todayKey();
-      setCompletions((c) => [...c, ...flipped.map(() => key)]);
-    } else if (flipped.length) {
-      // retract one entry per item, on the day it was actually completed
-      const owed = {};
-      flipped.forEach((x) => {
-        if (!x.doneAt) return; // pre-doneAt data: nothing reliable to retract
-        const k = todayKey(new Date(x.doneAt));
-        owed[k] = (owed[k] || 0) + 1;
-      });
-      setCompletions((c) => c.filter((k) => (owed[k] ? (owed[k]--, false) : true)));
-    }
-    setReminded((r) => { const c = { ...r }; sub.forEach((k) => delete c[k]); return c; }); // allow re-remind if reopened
-  }
-  function setDeadline(id, iso) {
-    snapshot("deadline");
-    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, deadline: iso } : n)));
-    setReminded((r) => { const c = { ...r }; delete c[id]; return c; });
-  }
-  function reparentNode(id, newParentId) {
-    if (newParentId === id) return;
-    const desc = descendantsOf(id);
-    if (newParentId && desc.has(newParentId)) return; // can't move a node inside itself
-    snapshot("move");
-    // depth is derived, so the whole subtree just comes along — nothing to shift
-    setNodes((ns) => rollUp(ns.map((n) => (n.id === id ? { ...n, parentId: newParentId } : n))));
-  }
-
-  /* Drag/drop move. pos is "before" | "after" (reorder as a sibling of target)
-     or "inside" (become target's last child). The whole subtree travels along. */
-  function moveNode(dragId, targetId, pos) {
-    if (!dragId || !targetId || dragId === targetId) return;
-    const sub = descendantsOf(dragId);
-    if (sub.has(targetId)) return; // can't drop a node into its own subtree
-    setNodes((ns) => {
-      const moving = ns.filter((n) => sub.has(n.id)); // already in tree order
-      const rest = ns.filter((n) => !sub.has(n.id));
-      const ti = rest.findIndex((n) => n.id === targetId);
-      if (ti < 0) return ns;
-      const newParent = pos === "inside" ? targetId : rest[ti].parentId;
-      let at = ti;
-      if (pos !== "before") {
-        // step past the target's own descendants so we land below them
-        const own = new Set([targetId]);
-        at = ti + 1;
-        while (at < rest.length && own.has(rest[at].parentId)) { own.add(rest[at].id); at++; }
-      }
-      const moved = moving.map((n) => (n.id === dragId ? { ...n, parentId: newParent } : n));
-      const merged = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
-      return rollUp(pos === "inside" ? merged.map((n) => (n.id === targetId ? { ...n, expanded: true } : n)) : merged);
-    });
-  }
-  /* Pointer-based drag rather than HTML5 drag events, so the same code path
-     works with a mouse and with touch in the Capacitor build. */
-  function startDrag(id, e) {
-    if (e.button != null && e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    drag.current.id = id;
-    drag.current.drop = null;
-    setDragId(id);
-
-    const clearSpring = () => { clearTimeout(drag.current.spring); drag.current.springId = null; };
-
-    const onMove = (ev) => {
-      const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.("[data-node-id]");
-      const overId = el?.getAttribute("data-node-id");
-      if (!overId || overId === drag.current.id) { drag.current.drop = null; setDropAt(null); clearSpring(); return; }
-      const r = el.getBoundingClientRect();
-      const rel = (ev.clientY - r.top) / r.height;
-      const pos = rel < 0.28 ? "before" : rel > 0.72 ? "after" : "inside";
-      drag.current.drop = { id: overId, pos };
-      setDropAt((d) => (d && d.id === overId && d.pos === pos ? d : { id: overId, pos }));
-      // hovering "inside" a closed parent springs it open, so you can reach into it
-      if (pos === "inside") {
-        if (drag.current.springId !== overId) {
-          clearSpring();
-          drag.current.springId = overId;
-          drag.current.spring = setTimeout(
-            () => setNodes((ns) => ns.map((n) => (n.id === overId ? { ...n, expanded: true } : n))),
-            550
-          );
-        }
-      } else clearSpring();
-    };
-
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      clearSpring();
-      const d = drag.current.drop;
-      if (d) { snapshot("move"); moveNode(drag.current.id, d.id, d.pos); }
-      drag.current.id = null;
-      drag.current.drop = null;
-      setDragId(null);
-      setDropAt(null);
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  }
-
-  /* ---------- outliner editing ---------- */
-  /* New sibling directly below `afterId`, below its subtree, opened for typing. */
-  function addSiblingAfter(afterId) {
-    const src = nodeById.get(afterId);
-    if (!src) return;
-    const node = { id: uid(), parentId: src.parentId, title: "", done: false, deadline: null };
-    snapshot("add");
-    setNodes((ns) => {
-      const i = ns.findIndex((x) => x.id === afterId);
-      if (i < 0) return ns;
-      const at = endOfSubtree(ns, i);
-      return rollUp([...ns.slice(0, at), node, ...ns.slice(at)]);
-    });
-    setEditingId(node.id);
-  }
-
-  /* Tab: become a child of the sibling above. Shift+Tab: become the next
-     sibling of the parent. Both keep the row in edit mode. */
-  function indentNode(id) {
-    const n = nodeById.get(id);
-    if (!n) return;
-    const sibs = byParent.get(n.parentId) || [];
-    const prev = sibs[sibs.indexOf(n) - 1];
-    if (!prev) return; // nothing above to nest under
-    snapshot("indent");
-    moveNode(id, prev.id, "inside");
-    setEditSeq((s) => s + 1);
-  }
-  function outdentNode(id) {
-    const n = nodeById.get(id);
-    if (!n?.parentId) return; // already at the top
-    if (n.parentId === focusId) return; // don't escape the zoomed-in root
-    snapshot("outdent");
-    moveNode(id, n.parentId, "after");
-    setEditSeq((s) => s + 1);
-  }
-
-  /* Arrow keys walk the rows as they're displayed, skipping collapsed subtrees. */
-  function moveEditFocus(fromId, delta) {
-    const i = visibleRows.findIndex((r) => r.n.id === fromId);
-    const next = visibleRows[i + delta];
-    if (next) setEditingId(next.n.id);
-  }
-
-  /* Committing an empty title removes the row — that's how a stray new row
-     disappears, and how Backspace on an empty row deletes it. */
-  function commitEdit(id, text) {
-    const n = nodeById.get(id);
-    if (!n) return;
-    const t = text.trim();
-    if (t) { renameNode(id, t); return; }
-    if ((byParent.get(id) || []).length) return; // has children — keep the old title
-    const prev = visibleRows[visibleRows.findIndex((r) => r.n.id === id) - 1];
-    deleteNode(id, n.title === ""); // a row that never got a name isn't worth an undo entry
-    if (editingId === id) setEditingId(prev ? prev.n.id : null);
-  }
 
   /* ---------- streaks ---------- */
   const streak = useMemo(() => streakFrom(new Set(completions)), [completions]);
@@ -620,9 +331,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
   }, []);
 
 
-  const closeRowMenu = useCallback(() => setOpenMenuId(null), []);
   const closeHeaderMenu = useCallback(() => setHeaderMenuOpen(false), []);
-  useOutsideClick(!!openMenuId, closeRowMenu);
   useOutsideClick(headerMenuOpen, closeHeaderMenu);
 
   /* ---------- distraction ---------- */
@@ -843,103 +552,9 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
           </div>
         </section>
 
-        {/* ===== right: hierarchy ===== */}
-        <section className="card" style={{ padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
-          ...(isPhone ? { display: mobileTab === "goals" ? "block" : "none" } : {}) }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, minHeight: 32 }}>
-            {focusId && (
-              <button onClick={zoomOut} title="Back up one level (Esc)"
-                className="btn" style={{ padding: "6px 12px", minWidth: 0, overflow: "hidden",
-                  textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                ◀ {nodeById.get(nodeById.get(focusId)?.parentId)?.title ?? "All plans"}
-              </button>
-            )}
-            <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-              {ws.undoLabel && (
-                <button onClick={undo} title="Undo (⌘Z)"
-                  className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>
-                  ↶ Undo {ws.undoLabel}
-                </button>
-              )}
-              {ws.canRedo && (
-                <button onClick={redo} title="Redo (⇧⌘Z)"
-                  className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>↷</button>
-              )}
-            </div>
-          </div>
-
-          <QuickAdd inputRef={addRef} C={C} font={font} compact={isNarrow}
-            placeholder="New item — type and press Enter"
-            onAdd={(t) => addNode(focusId, t)}
-            onAddHeading={(t) => addNode(focusId, t, "heading")} />
-
-          {visibleRows.length === 0 && (
-            <div style={{ color: C.muted, fontSize: 14, padding: "24px 4px", lineHeight: 1.6 }}>
-              Nothing here yet. Add an item above — one line is enough, and you can
-              nest it as deep as you like later.
-            </div>
-          )}
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {visibleRows.map(({ n, depth }) => (
-              <React.Fragment key={n.id}>
-                <NodeRow n={n} C={C} font={font} depth={depth}
-                  hasKids={(byParent.get(n.id) || []).length > 0}
-                  p={progressOf(n.id)}
-                  isActive={n.id === activeTaskId}
-                  remindersOn={notifState === "granted"}
-                  compact={isNarrow}
-                  dragging={dragId === n.id}
-                  dropPos={dropAt && dropAt.id === n.id ? dropAt.pos : null}
-                  onDragStart={(e) => startDrag(n.id, e)}
-                  editing={editingId === n.id}
-                  editSeq={editSeq}
-                  onStartEdit={() => setEditingId(n.id)}
-                  onCommitEdit={(text) => { commitEdit(n.id, text); if (editingId === n.id) setEditingId(null); }}
-                  onEditKey={(e, text) => {
-                    const has = !!text.trim();
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); commitEdit(n.id, text); toggleDone(n.id); return; }
-                    if (e.metaKey || e.ctrlKey) return; // leave native text editing alone
-                    if (e.key === "Enter") {
-                      e.preventDefault(); commitEdit(n.id, text);
-                      has ? addSiblingAfter(n.id) : setEditingId(null); // Enter on a blank row ends the run
-                    } else if (e.key === "Tab") {
-                      e.preventDefault();
-                      if (!has) return; // nothing to indent — the blank row is about to vanish
-                      commitEdit(n.id, text);
-                      e.shiftKey ? outdentNode(n.id) : indentNode(n.id);
-                    } else if (e.key === "Escape") {
-                      e.preventDefault(); commitEdit(n.id, text); setEditingId(null);
-                    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                      e.preventDefault(); commitEdit(n.id, text);
-                      if (has) moveEditFocus(n.id, e.key === "ArrowDown" ? 1 : -1);
-                    } else if (e.key === "Backspace" && !text) {
-                      e.preventDefault(); commitEdit(n.id, ""); // deletes the row, focus falls to the one above
-                    }
-                  }}
-                  menuOpen={openMenuId === n.id}
-                  onToggleMenu={(e) => { e.stopPropagation(); setOpenMenuId(openMenuId === n.id ? null : n.id); }}
-                  onZoomIn={() => { setOpenMenuId(null); setFocusId(n.id); }}
-                  onToggleExpand={(deep) => toggleExpand(n.id, deep)}
-                  onAddChild={() => { setOpenMenuId(null); setAddChildTo(addChildTo === n.id ? null : n.id); }}
-                  onToggle={() => toggleDone(n.id)}
-                  onRequestDelete={() => { setOpenMenuId(null); setConfirmDelete(n); }}
-                  onActivate={() => { setOpenMenuId(null); setActiveTaskId(n.id === activeTaskId ? null : n.id); }}
-                  onShrink={() => { setOpenMenuId(null); setShrinkTarget(n); }}
-                  onSetDeadline={() => { setOpenMenuId(null); setDeadlineTarget(n); }}
-                  onMove={() => { setOpenMenuId(null); setMoveTarget(n); }} />
-                {addChildTo === n.id && (
-                  <div style={{ marginLeft: Math.min(depth + 1, isNarrow ? 4 : 12) * (isNarrow ? 10 : INDENT) }}>
-                    <QuickAdd C={C} font={font} autoFocus compact={isNarrow}
-                      placeholder={`New item under “${n.title}” — Enter to add, Esc to close`}
-                      onAdd={(t) => addNode(n.id, t)}
-                      onAddHeading={(t) => addNode(n.id, t, "heading")}
-                      onEscape={() => setAddChildTo(null)} />
-                  </div>
-                )}
-              </React.Fragment>
-            ))}
-          </div>
-        </section>
+        <PlanPanel C={C} font={font} ws={ws} plan={plan} addRef={addRef}
+          isPhone={isPhone} isNarrow={isNarrow} phoneVisible={mobileTab === "goals"}
+          notifState={notifState} onEnableReminders={enableReminders} />
       </main>
 
       {/* ===== track band (also the Track tab on phone) ===== */}
@@ -1016,41 +631,6 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
       </div>
 
       {/* ===== modals ===== */}
-      {shrinkTarget && (
-        <ShrinkModal C={C} font={font} task={shrinkTarget} onClose={() => setShrinkTarget(null)}
-          onAdd={(titles) => {
-            addNodes(shrinkTarget.id, titles);
-            setShrinkTarget(null);
-            setFocusId(shrinkTarget.id);
-          }} />
-      )}
-
-      {deadlineTarget && (
-        <DeadlineModal C={C} font={font} node={deadlineTarget} onClose={() => setDeadlineTarget(null)}
-          onSave={(iso) => { setDeadline(deadlineTarget.id, iso); setDeadlineTarget(null); }}
-          onRemove={() => { setDeadline(deadlineTarget.id, null); setDeadlineTarget(null); }}
-          notifState={notifState} onEnableReminders={enableReminders} />
-      )}
-
-      {moveTarget && (
-        <MoveModal C={C} font={font} node={moveTarget} nodes={nodes} descendantsOf={descendantsOf}
-          onClose={() => setMoveTarget(null)}
-          onMove={(pid) => { reparentNode(moveTarget.id, pid); setMoveTarget(null); }} />
-      )}
-
-      {confirmDelete && (
-        <Modal C={C} title="Delete this item?" onClose={() => setConfirmDelete(null)}>
-          <div style={{ fontSize: 14, lineHeight: 1.6, marginBottom: 18 }}>
-            “{confirmDelete.title}” and everything nested under it will be removed. This can't be undone.
-          </div>
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button className="btn" onClick={() => setConfirmDelete(null)}>Keep it</button>
-            <button className="btn" style={{ background: C.danger, borderColor: C.danger, color: "#fff" }}
-              onClick={() => { deleteNode(confirmDelete.id); setConfirmDelete(null); }}>Delete</button>
-          </div>
-        </Modal>
-      )}
-
       {showLog && (
         <Modal C={C} title="Distraction log" onClose={() => setShowLog(false)}>
           {distractions.length === 0 ? (

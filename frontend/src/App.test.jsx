@@ -83,6 +83,28 @@ describe("plan tree", () => {
     expect(screen.queryByText("Doomed")).not.toBeInTheDocument();
   });
 
+  it("drags a row into another row", async () => {
+    await renderApp({ nodes: [
+      { id: "a", parentId: null, title: "Alpha", done: false },
+      { id: "b", parentId: null, title: "Beta", done: false },
+    ] });
+    // jsdom has no layout: say the pointer is over the middle of Alpha's row.
+    const target = rowOf("Alpha");
+    const before = document.elementFromPoint;
+    document.elementFromPoint = () => target;
+    target.getBoundingClientRect = () => ({ top: 0, height: 40, left: 0, width: 300, bottom: 40, right: 300 });
+    try {
+      const grip = within(rowOf("Beta")).getByRole("button", { name: "Drag to reorder" });
+      act(() => { grip.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })); });
+      act(() => { window.dispatchEvent(new MouseEvent("pointermove", { clientX: 10, clientY: 20 })); });
+      act(() => { window.dispatchEvent(new MouseEvent("pointerup")); });
+    } finally {
+      document.elementFromPoint = before;
+    }
+    expect(screen.getByRole("button", { name: /Undo move/ })).toBeInTheDocument();
+    await waitFor(() => expect(saved()?.nodes.find((n) => n.id === "b").parentId).toBe("a"));
+  });
+
   it("zooms into an item and back out with Escape", async () => {
     const user = await renderApp({ nodes: [
       { id: "p", parentId: null, title: "Parent", done: false },
