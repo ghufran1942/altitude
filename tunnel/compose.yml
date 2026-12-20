@@ -1,0 +1,18 @@
+# Cloudflare Tunnel: public HTTPS for Altitude and AFFiNE, with no open port
+# on the router. One connector serves both sites. Setup: README.md.
+#
+# The public hostnames and their targets are set in the Cloudflare dashboard:
+#   altitude.<your-domain>  ->  http://localhost:8080   (deploy/compose.yml)
+#   notes.<your-domain>     ->  http://localhost:3010   (affine/compose.yml)
+# Host networking lets the connector reach those ports on 127.0.0.1, so the
+# stacks never publish them on a public address. Needs a Linux host.
+name: tunnel
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:-2026.12.2}
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in tunnel/.env}
+    network_mode: host
+    restart: unless-stopped

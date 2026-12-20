@@ -50,10 +50,7 @@ docker compose -f deploy/compose.yml --env-file deploy/.env exec \
 
 ### HTTPS
 
-The stack serves plain HTTP. Put HTTPS in front of it with one of these:
-
-- Cloudflare Tunnel or Tailscale Funnel: no open port on your router.
-- A reverse proxy on the host, such as Caddy, that gets a certificate automatically.
+The stack serves plain HTTP on `127.0.0.1:8080`. The Cloudflare Tunnel in `tunnel/` gives it its public HTTPS address, `https://altitude.<your-domain>`, with no open port on your router. See `tunnel/README.md`.
 
 The native apps need HTTPS. Set their `VITE_API_URL` to the public HTTPS address, and keep `CORS_ORIGINS` as in `.env.example`.
 
@@ -134,7 +131,7 @@ Do this only when the main server is down or cannot be reached, and you do not e
    deploy/promote.sh
    ```
    It prints the time of the last change it received from the main server. Changes after that time are lost.
-2. Point your domain (DNS) or your tunnel (for example Cloudflare Tunnel) at the cloud server.
+2. Start the tunnel connector on the cloud server, and stop it on the main server if you can reach it. See "Failover" in `tunnel/README.md`. DNS does not change.
 3. Check `https://<domain>/readyz`. It must return `"role": "primary"`.
 
 Users who are signed in stay signed in. The apps reconnect by themselves.

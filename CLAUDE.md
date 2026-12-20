@@ -13,7 +13,7 @@ Keep this file short. It is a map; details live in the files it points to.
 
 ## Where things are
 
-- `frontend/` - React app (Vite, PWA, Capacitor). `backend/` - Rust API (Axum, sqlx). `database/` - PostgreSQL schema (`migrations/`), image, tests. `sandbox/` - local test database. `deploy/` - Docker Compose for the servers. `affine/` - self-hosted AFFiNE, separate from Altitude.
+- `frontend/` - React app (Vite, PWA, Capacitor). `backend/` - Rust API (Axum, sqlx). `database/` - PostgreSQL schema (`migrations/`), image, tests. `sandbox/` - local test database. `deploy/` - Docker Compose for the servers. `affine/` - self-hosted AFFiNE, separate from Altitude. `tunnel/` - Cloudflare Tunnel for both.
 - `docs/reference/` - seed documents chosen by a human. Agents never edit them and, after the digest exists, never read them.
 - `docs/reference/digest/` - the digest of those documents: `QUICKREF.md` (topic -> card), `cards/` (formulas, constants, required behaviours, with item IDs), `sources/` (every item with its locator). Cite item IDs (`S1-F03`). Only the digester edits it.
 - `GLOSSARY.md`, `docs/adr/` - domain terms and settled decisions, if present.
