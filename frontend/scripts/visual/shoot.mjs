@@ -73,7 +73,8 @@ const scenarios = [
 
 const browser = await chromium.launch();
 for (const [name, viewport, saved, steps] of scenarios) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce" });
+  // No service worker: its offline-cache downloads only add network noise here.
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", serviceWorkers: "block" });
   const page = await ctx.newPage();
   await page.clock.setFixedTime(new Date(`${day}T10:00:00Z`));
   await page.addInitScript((s) => {
@@ -81,16 +82,20 @@ for (const [name, viewport, saved, steps] of scenarios) {
     let seed = 42;   // fixed Math.random: same quote, same ids
     Math.random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   }, saved);
-  await page.goto(base, { waitUntil: "networkidle" });
+  await page.goto(base, { waitUntil: "load" });
   await page.getByText("ALTITUDE").first().waitFor();
   for (const step of steps) await step(page);
-  // The web fonts can arrive after the page is idle: wait until every face is in.
-  await page.waitForLoadState("networkidle");
-  await page.waitForFunction(() =>
-    document.fonts.status === "loaded" &&
-    document.fonts.check("700 16px Archivo") && document.fonts.check("400 16px Inter"));
+  // Load every face the app uses before the shot, not only the ones on screen.
+  await page.evaluate(() => Promise.all([
+    "400 16px Inter", "500 16px Inter", "600 16px Inter", "700 16px Inter",
+    "600 16px Archivo", "700 16px Archivo", "800 16px Archivo",
+  ].map((f) => document.fonts.load(f))));
+  await page.waitForFunction(() => document.fonts.status === "loaded");
   await page.waitForTimeout(300);
-  await page.screenshot({ path: `${outDir}/${name}.png`, fullPage: true, animations: "disabled", caret: "hide" });
+  // Toasts are hidden: they are fixed to the window (so they move with the
+  // scroll position) and close themselves after 10 s.
+  await page.screenshot({ path: `${outDir}/${name}.png`, fullPage: true, animations: "disabled", caret: "hide",
+    style: '[role="status"] { visibility: hidden !important; }' });
   await ctx.close();
   console.log(`shot ${name}`);
 }

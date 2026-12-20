@@ -8,14 +8,14 @@ export function ActivityPanel({ C, font, display, isPhone, phoneVisible, complet
   streak, habitStreak, habits, habitLog }) {
   const [activityView, setActivityView] = useState("focus"); // focus | habits
   return (
-    <div style={{ maxWidth: 1200, margin: "0 auto", padding: "0 20px 28px",
+    <div role="region" aria-label="Activity" style={{ maxWidth: 1200, margin: "0 auto", padding: "0 20px 28px",
       ...(isPhone ? { display: phoneVisible ? "block" : "none", paddingTop: 20 } : {}) }}>
       <section className="card" style={{ padding: 22 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
           <div style={{ fontFamily: display, fontWeight: 700, fontSize: 15 }}>Activity</div>
-          <div style={{ display: "flex", gap: 4 }}>
+          <div role="group" aria-label="Activity view" style={{ display: "flex", gap: 4 }}>
             {[["focus", "Focus"], ["habits", "Habits"]].map(([k, label]) => (
-              <button key={k} onClick={() => setActivityView(k)}
+              <button key={k} onClick={() => setActivityView(k)} aria-pressed={activityView === k}
                 className="btn icon" style={{ fontWeight: 600,
                   border: `1px solid ${activityView === k ? C.accent : C.border}`,
                   background: activityView === k ? C.accent : "transparent",

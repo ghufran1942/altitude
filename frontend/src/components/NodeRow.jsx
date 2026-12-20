@@ -76,14 +76,15 @@ export function NodeRow({ n, C, font, depth, hasKids, p, isActive, remindersOn, 
       )}
       {!compact && (
         <button style={smallBtn} onClick={(e) => { e.stopPropagation(); onAddChild(); }}
-          title="Add something under this">＋</button>
+          title="Add something under this" aria-label={`Add item inside ${n.title}`}>＋</button>
       )}
       {!compact && (
         <button style={smallBtn} onClick={(e) => { e.stopPropagation(); onZoomIn(); }}
           title="Zoom in so this is the only thing on screen">open ▸</button>
       )}
       <button style={{ ...smallBtn, ...(compact && isActive ? { background: C.accent, color: C.accentInk, borderColor: C.accent } : {}) }}
-        onClick={onToggleMenu} title="More">⋯</button>
+        onClick={onToggleMenu} title="More" aria-label={`More actions for ${n.title || "new item"}`}
+        aria-haspopup="menu" aria-expanded={!!menuOpen}>⋯</button>
     </div>
   );
 

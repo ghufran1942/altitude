@@ -10,9 +10,9 @@ export function TrackPanel({ C, font, display, isPhone, isNarrow, phoneVisible, 
   const [trackView, setTrackView] = useState("habits"); // habits | since
   // one control, rendered inside whichever panel is showing
   const trackSwitch = (
-    <div style={{ display: "flex", gap: 4 }}>
+    <div role="group" aria-label="Track view" style={{ display: "flex", gap: 4 }}>
       {[["habits", "Habits"], ["since", "Since"]].map(([k, label]) => (
-        <button key={k} onClick={() => { setTrackView(k); onArm(null); }}
+        <button key={k} onClick={() => { setTrackView(k); onArm(null); }} aria-pressed={trackView === k}
           className="btn icon" style={{ fontWeight: 600,
             border: `1px solid ${trackView === k ? C.accent : C.border}`,
             background: trackView === k ? C.accent : "transparent",
@@ -22,7 +22,7 @@ export function TrackPanel({ C, font, display, isPhone, isNarrow, phoneVisible, 
   );
 
   return (
-    <div style={{ maxWidth: 1200, margin: "0 auto", padding: "0 20px 20px",
+    <div role="region" aria-label="Track" style={{ maxWidth: 1200, margin: "0 auto", padding: "0 20px 20px",
       ...(isPhone ? { display: phoneVisible ? "block" : "none", paddingTop: 20 } : {}) }}>
       {trackView === "habits" ? (
         <HabitsToday C={C} font={font} display={display} habits={habits} log={habitLog}

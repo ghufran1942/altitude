@@ -29,7 +29,7 @@ export function PlanPanel({ C, font, ws, plan, addRef, isPhone, isNarrow, phoneV
   useOutsideClick(!!openMenuId, closeMenu);
 
   return (
-    <section className="card" style={{ padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
+    <section className="card" aria-label="Plan" style={{ padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
       ...(isPhone ? { display: phoneVisible ? "block" : "none" } : {}) }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, minHeight: 32 }}>
         {focusId && (
@@ -47,7 +47,7 @@ export function PlanPanel({ C, font, ws, plan, addRef, isPhone, isNarrow, phoneV
             </button>
           )}
           {ws.canRedo && (
-            <button onClick={redo} title="Redo (⇧⌘Z)"
+            <button onClick={redo} title="Redo (⇧⌘Z)" aria-label="Redo"
               className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>↷</button>
           )}
         </div>
