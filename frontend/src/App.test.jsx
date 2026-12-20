@@ -1,0 +1,211 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import Root from "./Altitude.jsx";
+import { setViewport } from "./test/setup.js";
+
+/* The whole app in local-only mode (no VITE_API_URL in tests), driven the way
+   a user drives it. These tests pin the behaviour that the restructure must
+   keep. */
+
+const KEY = "altitude-app-v2";
+
+async function renderApp(saved) {
+  if (saved) localStorage.setItem(KEY, JSON.stringify(saved));
+  const user = userEvent.setup();
+  render(<Root />);
+  await screen.findByText("ALTITUDE");
+  return user;
+}
+
+const rowOf = (title) => screen.getByText(title).closest("[data-node-id]");
+const saved = () => JSON.parse(localStorage.getItem(KEY) || "null");
+
+describe("app shell", () => {
+  it("starts in local-only mode with a seed plan", async () => {
+    await renderApp();
+    expect(screen.getByText("Local only")).toBeInTheDocument();
+    expect(screen.getByText("2026")).toBeInTheDocument();
+    expect(screen.queryByText("Sign in to sync")).not.toBeInTheDocument();
+  });
+
+  it("loads the saved workspace", async () => {
+    await renderApp({ nodes: [{ id: "a", parentId: null, title: "Saved plan", done: false }] });
+    expect(screen.getByText("Saved plan")).toBeInTheDocument();
+    expect(screen.queryByText("2026")).not.toBeInTheDocument();
+  });
+
+  it("switches between light and dark and remembers it", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Dark" }));
+    expect(screen.getByRole("button", { name: "Light" })).toBeInTheDocument();
+    expect(document.body.style.background).toBe("rgb(16, 24, 32)");
+    await waitFor(() => expect(saved()?.dark).toBe(true));
+  });
+});
+
+describe("plan tree", () => {
+  it("adds an item and saves it", async () => {
+    const user = await renderApp();
+    await user.type(screen.getByPlaceholderText("New item — type and press Enter"), "Write tests{Enter}");
+    expect(screen.getByText("Write tests")).toBeInTheDocument();
+    await waitFor(() => expect(saved()?.nodes.map((n) => n.title)).toContain("Write tests"));
+  });
+
+  it("checks an item, then undo and redo", async () => {
+    const user = await renderApp({ nodes: [{ id: "a", parentId: null, title: "Task A", done: false }] });
+    await user.click(within(rowOf("Task A")).getByRole("button", { name: "Mark done" }));
+    expect(within(rowOf("Task A")).getByRole("button", { name: "Mark not done" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Undo check/ }));
+    expect(within(rowOf("Task A")).getByRole("button", { name: "Mark done" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "↷" }));
+    expect(within(rowOf("Task A")).getByRole("button", { name: "Mark not done" })).toBeInTheDocument();
+  });
+
+  it("checking the last open child checks the parent", async () => {
+    const user = await renderApp({ nodes: [
+      { id: "p", parentId: null, title: "Parent", done: false, expanded: true },
+      { id: "a", parentId: "p", title: "Child A", done: true },
+      { id: "b", parentId: "p", title: "Child B", done: false },
+    ] });
+    await user.click(within(rowOf("Child B")).getByRole("button", { name: "Mark done" }));
+    expect(within(rowOf("Parent")).getByRole("button", { name: "Mark not done" })).toBeInTheDocument();
+  });
+
+  it("deletes an item after confirmation", async () => {
+    const user = await renderApp({ nodes: [{ id: "a", parentId: null, title: "Doomed", done: false }] });
+    await user.click(within(rowOf("Doomed")).getByRole("button", { name: "⋯" }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByText("Delete this item?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.queryByText("Doomed")).not.toBeInTheDocument();
+  });
+
+  it("zooms into an item and back out with Escape", async () => {
+    const user = await renderApp({ nodes: [
+      { id: "p", parentId: null, title: "Parent", done: false },
+      { id: "c", parentId: "p", title: "Inner", done: false },
+      { id: "o", parentId: null, title: "Other", done: false },
+    ] });
+    fireEvent.doubleClick(rowOf("Parent"));
+    expect(screen.getByText("Inner")).toBeInTheDocument();
+    expect(screen.queryByText("Other")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.getByText("Other")).toBeInTheDocument();
+  });
+});
+
+describe("timer", () => {
+  it("starts and pauses with the button and with Space", async () => {
+    const user = await renderApp();
+    expect(screen.getByRole("img", { name: "25:00 remaining" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    await user.keyboard(" ");
+    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+  });
+
+  it("skip moves to a short break", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Skip" }));
+    expect(screen.getByRole("img", { name: "05:00 remaining" })).toBeInTheDocument();
+    expect(screen.getByText(/Break earned/)).toBeInTheDocument();
+  });
+
+  it("a finished focus session is logged", async () => {
+    const user = await renderApp({ settings: { work: 1 } });
+    expect(screen.getByRole("img", { name: "01:00 remaining" })).toBeInTheDocument();
+    const t0 = Date.now();
+    const realNow = Date.now;
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    try {
+      Date.now = () => t0 + 61_000;     // jump past the end of the session
+      await waitFor(() => expect(screen.getByText(/Break earned/)).toBeInTheDocument());
+    } finally {
+      Date.now = realNow;
+    }
+    expect(screen.getByText(/Today:/).textContent).toMatch(/1\s*pomodoro\b/);
+    await waitFor(() => expect(saved()?.sessions).toHaveLength(1));
+  });
+
+  it("timer settings change the session length", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Timer settings" }));
+    // Known issue: clearing the field snaps it back to 1, so typing over it
+    // gives "110". Set the value directly until the field is fixed.
+    fireEvent.change(screen.getByLabelText("Focus length (min)"), { target: { value: "10" } });
+    expect(screen.getByRole("img", { name: "10:00 remaining" })).toBeInTheDocument();
+  });
+});
+
+describe("distractions", () => {
+  it("parks a distraction and lists it in the log", async () => {
+    const user = await renderApp();
+    await user.type(screen.getByPlaceholderText("Type it, drop it, back to work"), "Check email{Enter}");
+    await user.click(screen.getByRole("button", { name: "Distraction log (1)" }));
+    expect(screen.getByText("Check email")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "done" }));
+    expect(screen.queryByText("Check email")).not.toBeInTheDocument();
+  });
+
+  it("D focuses the distraction field and N the new-item field", async () => {
+    const user = await renderApp();
+    await user.keyboard("d");
+    expect(screen.getByPlaceholderText("Type it, drop it, back to work")).toHaveFocus();
+    act(() => document.activeElement.blur());
+    await user.keyboard("n");
+    expect(screen.getByPlaceholderText("New item — type and press Enter")).toHaveFocus();
+  });
+});
+
+describe("phone layout", () => {
+  it("shows tabs and only the chosen panel", async () => {
+    setViewport(390);
+    const user = await renderApp();
+    const tabs = screen.getAllByRole("button", { name: "Budget" });
+    expect(tabs.length).toBeGreaterThan(0);
+    expect(screen.getByText("ACTIVE TASK")).toBeVisible();
+    await user.click(tabs[0]);
+    expect(screen.getByText("ACTIVE TASK")).not.toBeVisible();
+  });
+
+  it("keeps the header actions in the menu", async () => {
+    setViewport(390);
+    const user = await renderApp();
+    expect(screen.queryByRole("button", { name: "Stats" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Menu" }));
+    expect(screen.getByRole("button", { name: "Stats" })).toBeInTheDocument();
+  });
+});
+
+describe("habits and trackers", () => {
+  it("ticks a habit, counts the habit streak, and undo clears it", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Mark Read done" }));
+    expect(screen.getByRole("button", { name: "Mark Read not done" })).toBeInTheDocument();
+    await waitFor(() => expect(Object.values(saved()?.habitLog || {})[0]).toEqual({ "hb-read": true }));
+
+    const activity = screen.getByText("Activity").closest("section");
+    await user.click(within(activity).getByRole("button", { name: "Habits" }));
+    expect(screen.getByText(/1d habit streak/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Undo habit/ }));
+    expect(screen.getByRole("button", { name: "Mark Read done" })).toBeInTheDocument();
+  });
+
+  it("a Since counter resets in two steps", async () => {
+    const user = await renderApp({
+      sinceItems: [{ id: "s1", name: "No sugar", icon: "🍬", order: 0, active: true, kind: "reset", createdAt: "2020-01-01" }],
+    });
+    await user.click(screen.getByRole("button", { name: "Since" }));
+    const panel = () => screen.getByText("No sugar").closest("section");
+    await user.click(within(panel()).getByRole("button", { name: "Reset" }));
+    await user.click(within(panel()).getByRole("button", { name: "Cancel" }));
+    expect(saved()?.sinceLog ?? {}).toEqual({});
+    await user.click(within(panel()).getByRole("button", { name: "Reset" }));
+    await user.click(within(panel()).getByRole("button", { name: "Reset to 0" }));
+    await waitFor(() => expect(saved()?.sinceLog?.s1).toHaveLength(1));
+  });
+});

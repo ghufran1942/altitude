@@ -7,6 +7,12 @@ import { VitePWA } from "vite-plugin-pwa";
 // Netlify, Cloudflare Pages, or a custom domain at the root, leave it as "/".
 export default defineConfig(({ mode }) => ({
   base: "/",
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./src/test/setup.js"],
+    // Dates in tests must not depend on the machine's time zone.
+    env: { TZ: "UTC" },
+  },
   // `npm run dev` sends /api (HTTP and WebSocket) to the backend.
   server: {
     proxy: {

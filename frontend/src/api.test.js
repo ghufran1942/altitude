@@ -1,3 +1,5 @@
+// @vitest-environment node
+// api.js is tested without a DOM: the tests supply their own window and localStorage.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /* api.js reads VITE_API_URL and localStorage when it loads, so every test
