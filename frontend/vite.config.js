@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 // If you deploy under a sub-path (e.g. GitHub Pages project site at
-// https://user.github.io/altitude/), set base to "/altitude/". For Vercel,
-// Netlify, Cloudflare Pages, or a custom domain at the root, leave it as "/".
+// https://user.github.io/altitude/), set base to "/altitude/". For Netlify,
+// Cloudflare Pages, or a custom domain at the root, leave it as "/".
 export default defineConfig(({ mode }) => ({
   base: "/",
   test: {
