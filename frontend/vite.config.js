@@ -54,6 +54,8 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,woff2}"],
+        // Fonts: cache the Latin sets for offline use; other alphabets load when needed.
+        globIgnores: ["**/*-{cyrillic,cyrillic-ext,greek,greek-ext,vietnamese}-*.woff2"],
         navigateFallback: "index.html",
         // The API is never served from the cache or the app shell.
         navigateFallbackDenylist: [/^\/api\//],

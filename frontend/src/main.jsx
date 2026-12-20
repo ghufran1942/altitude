@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
+import "./theme/fonts.js";
 import "./theme/base.css";
 import Root from "./Root.jsx";
 import { isNative } from "./notifications.js";
