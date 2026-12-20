@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import Root from "./Altitude.jsx";
+import Root from "./Root.jsx";
 import { setViewport } from "./test/setup.js";
 
 /* The whole app in local-only mode (no VITE_API_URL in tests), driven the way
@@ -229,5 +229,26 @@ describe("habits and trackers", () => {
     await user.click(within(panel()).getByRole("button", { name: "Reset" }));
     await user.click(within(panel()).getByRole("button", { name: "Reset to 0" }));
     await waitFor(() => expect(saved()?.sinceLog?.s1).toHaveLength(1));
+  });
+});
+
+describe("dialogs", () => {
+  it("the habit editor opens prayer settings in its place", async () => {
+    const user = await renderApp();
+    await user.click(screen.getByRole("button", { name: "Edit habits" }));
+    expect(screen.getByText("Demo data")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Prayer times · set location/ }));
+    expect(screen.queryByText("Demo data")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Prayer times").length).toBeGreaterThan(1); // header button + dialog title
+  });
+
+  it("Deadlines lists open items and 'done' checks one", async () => {
+    const user = await renderApp({ nodes: [
+      { id: "a", parentId: null, title: "File taxes", done: false, deadline: "2020-01-01T09:00:00Z" },
+    ] });
+    await user.click(screen.getByRole("button", { name: /Deadlines · 1 overdue/ }));
+    await user.click(screen.getByRole("button", { name: "done" }));
+    expect(screen.getByText("Nothing scheduled. Open a row's ⋯ menu → “Set deadline”.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deadlines" })).toBeInTheDocument();
   });
 });

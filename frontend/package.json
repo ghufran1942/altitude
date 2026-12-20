@@ -14,7 +14,8 @@
     "cap:sync": "npm run build && npx cap sync",
     "cap:ios": "npx cap open ios",
     "cap:android": "npx cap open android",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:visual": "scripts/visual/run.sh"
   },
   "dependencies": {
     "@capacitor/android": "^6.1.2",

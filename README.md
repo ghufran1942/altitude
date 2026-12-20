@@ -146,14 +146,20 @@ The v2 branch splits the project into three blocks, each deployed on its own:
 ```
 frontend/                React app (Vite, PWA, Capacitor). Run all npm commands here.
   src/
-    Altitude.jsx         main app (Root auth-gate + AltitudeApp) — top-level UI & state
-    Auth.jsx             sign-in / sign-up / continue-offline screen
+    Root.jsx             auth gate: sign-in screen, local-only mode or the synced app
+    Altitude.jsx         AltitudeApp: connects the hooks to the panels and dialogs
+    Auth.jsx             sign-in / continue-offline screen
     api.js               backend client: session, token refresh (no VITE_API_URL → local-only mode)
     store.js             local cache + backend load/save + live sync over WebSocket
     notifications.js     web + Capacitor notifications, incl. scheduling reminders ahead
     main.jsx             entry; registers the PWA service worker (web only)
-    components/          UI, grouped by feature (habits/, since/, budget/)
-    lib/                 reminders, prayer times, budget logic
+    hooks/               state and logic: useWorkspace (load/save/sync/undo), usePlan,
+                         useTimer, useTracking, useReminders, useViewport, ...
+    components/          UI, grouped by feature (shell/, timer/, plan/, panels/, dialogs/,
+                         habits/, since/, budget/)
+    theme/               tokens.js (palettes, fonts) and base.css (shared classes)
+    lib/                 pure logic: tree, dates, habits, reminders, prayer times, budget
+  scripts/visual/        screenshots in Docker (Playwright) and a pixel comparison
   public/icons/          PWA icons
   resources/             1024 icon + splash sources for capacitor-assets
   Dockerfile             build + nginx image; nginx forwards /api to the backend

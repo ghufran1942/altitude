@@ -49,7 +49,7 @@ export function currentNotifState() {
    On a native build these are handed to the OS ahead of time, so a habit
    reminder fires whether or not the app is running. On the web there is no such
    thing for a closed tab, so Altitude falls back to checking on a timer while
-   it's open (see the reminder tick in Altitude.jsx).
+   it's open (see useHabitReminders in hooks/useReminders.js).
 
    Anything already pending is cancelled first: ids are derived from the habit +
    reminder + day, so re-scheduling replaces rather than duplicates. */

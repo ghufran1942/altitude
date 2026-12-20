@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
 import "./theme/base.css";
-import Root from "./Altitude.jsx";
+import Root from "./Root.jsx";
 import { isNative } from "./notifications.js";
 
 // Register the PWA service worker only in a real browser — not inside the
