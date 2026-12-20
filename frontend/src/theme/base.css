@@ -1,0 +1,47 @@
+/* Rules for the app screen. Everything is scoped to .app, the element that
+   carries the theme variables (see tokens.js). */
+
+.app, .app * { box-sizing: border-box; }
+.app input, .app button, .app select { outline-offset: 2px; }
+.app input:focus-visible, .app button:focus-visible, .app select:focus-visible {
+  outline: 2px solid var(--c-accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .app * { transition: none !important; animation: none !important; }
+}
+.app ::placeholder { color: var(--c-muted); opacity: .7; }
+
+/* Tree rows show their actions and drag grip on hover, or always on touch. */
+.app .row:hover .rowActions { opacity: 1; }
+.app .rowActions { opacity: 0; transition: opacity .15s; }
+.app .row:hover .grip { opacity: 1; }
+.app .grip { opacity: 0; transition: opacity .15s; }
+.app .grip:active { cursor: grabbing; }
+@media (hover: none) { .app .rowActions, .app .grip { opacity: 1; } }
+
+@keyframes toastIn { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
+
+/* At 1100px the page changes to tabs: one column, timer no longer sticky. */
+@media (max-width: 1100px) {
+  .app main { grid-template-columns: 1fr !important; }
+  .app .timerPanel { position: static !important; top: auto !important; }
+}
+
+/* ---- shared pieces ---- */
+
+.btn {
+  font-family: var(--font-body); font-size: 13px; font-weight: 600; cursor: pointer;
+  padding: 8px 14px; border-radius: 8px;
+  border: 1px solid var(--c-border); background: var(--c-surface); color: var(--c-ink);
+}
+.btn.primary { border-color: var(--c-accent); background: var(--c-accent); color: var(--c-accent-ink); }
+.btn.icon { padding: 6px 10px; font-size: 12px; }
+
+.card { background: var(--c-surface); border: 1px solid var(--c-border); border-radius: 14px; }
+
+.field {
+  padding: 8px 10px; border-radius: 8px; font-size: 13px; font-family: var(--font-body);
+  border: 1px solid var(--c-border); background: var(--c-bg); color: var(--c-ink);
+}
+
+.eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--c-muted); margin-bottom: 6px; }

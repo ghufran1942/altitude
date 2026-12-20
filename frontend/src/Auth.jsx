@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { signIn } from "./api.js";
+import { fonts, palettes } from "./theme/tokens.js";
 
 /* Sign-in gate. On success, Root's onAuthStateChange takes over.
    "Continue offline" drops straight into local-only mode. */
@@ -9,11 +10,8 @@ export default function Auth({ onLocal }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
 
-  const C = {
-    bg: "#101820", surface: "#18222C", ink: "#E9EEF2", muted: "#8CA0AE",
-    border: "#2A3743", accent: "#35B597", accentInk: "#0B1B17", danger: "#E07A6B",
-  };
-  const font = "'Inter', system-ui, -apple-system, sans-serif";
+  const C = palettes.dark;
+  const font = fonts.body;
   const input = {
     width: "100%", padding: "11px 13px", borderRadius: 9, fontSize: 14, marginBottom: 10,
     border: `1px solid ${C.border}`, background: "#0F1720", color: C.ink, fontFamily: font,
@@ -37,8 +35,7 @@ export default function Auth({ onLocal }) {
   return (
     <div style={{ minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: font,
       display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=Inter:wght@400;500;600;700&display=swap');
-        ::placeholder { color: ${C.muted}; opacity: .7 }
+      <style>{`::placeholder { color: ${C.muted}; opacity: .7 }
         input:focus-visible, button:focus-visible { outline: 2px solid ${C.accent}; outline-offset: 2px }`}</style>
       <div style={{ width: "100%", maxWidth: 380 }}>
         <div style={{ fontFamily: "'Archivo', sans-serif", fontWeight: 800, fontSize: 32, letterSpacing: "-0.02em", marginBottom: 22 }}>

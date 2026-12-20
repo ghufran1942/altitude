@@ -26,6 +26,7 @@ import { dueNow, pruneFired, upcomingFires } from "./lib/reminders.js";
 import { DEFAULT_PRAYER, prayerLoc } from "./lib/prayer/prayerTimes.js";
 import { counts, endOfSubtree, isHeading, migrateNodes, rollUp, seedNodes } from "./lib/tree.js";
 import { chime, uid } from "./lib/util.js";
+import { fonts, palettes, themeFor, themeVars } from "./theme/tokens.js";
 
 /* ============================================================
    Root — auth gate. Decides between the sign-in screen, local-only
@@ -54,8 +55,8 @@ export default function Root() {
 
   if (mode === "loading")
     return (
-      <div style={{ minHeight: "100vh", background: "#101820", color: "#8CA0AE",
-        fontFamily: "Inter, system-ui, sans-serif", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div style={{ minHeight: "100vh", background: palettes.dark.bg, color: palettes.dark.muted,
+        fontFamily: fonts.body, display: "flex", alignItems: "center", justifyContent: "center" }}>
         Loading…
       </div>
     );
@@ -232,7 +233,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   /* ---------- page background follows theme ---------- */
   useEffect(() => {
-    document.body.style.background = dark ? "#101820" : "#F3F6F8";
+    document.body.style.background = themeFor(dark).bg;
   }, [dark]);
 
   /* ---------- breakpoints ---------- */
@@ -851,31 +852,14 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   if (!loaded)
     return (
-      <div style={{ fontFamily: "Inter, system-ui, sans-serif", padding: 40, color: "#5C6B78" }}>
+      <div style={{ fontFamily: fonts.body, padding: 40, color: palettes.light.muted }}>
         Loading your workspace…
       </div>
     );
 
-  const C = dark
-    ? { bg: "#101820", surface: "#18222C", surface2: "#1F2B37", ink: "#E9EEF2", muted: "#8CA0AE",
-        border: "#2A3743", accent: "#35B597", accentInk: "#0B1B17", amber: "#E5B14C",
-        danger: "#E07A6B", ringTrack: "#26323E",
-        heatEmpty: "#1B2530", heatRamp: ["#0E4429", "#006D32", "#26A641", "#39D353"] }
-    : { bg: "#F3F6F8", surface: "#FFFFFF", surface2: "#EDF1F4", ink: "#17242F", muted: "#5C6B78",
-        border: "#DDE4E9", accent: "#0F7C66", accentInk: "#FFFFFF", amber: "#C98A12",
-        danger: "#B9483A", ringTrack: "#E3E9ED",
-        heatEmpty: "#EBEDF0", heatRamp: ["#9BE9A8", "#40C463", "#30A14E", "#216E39"] };
-
-  const font = "'Inter', system-ui, -apple-system, sans-serif";
-  const display = "'Archivo', 'Inter', system-ui, sans-serif";
-
-  const btn = (primary = false) => ({
-    fontFamily: font, fontSize: 13, fontWeight: 600, cursor: "pointer",
-    padding: "8px 14px", borderRadius: 8,
-    border: primary ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
-    background: primary ? C.accent : C.surface, color: primary ? C.accentInk : C.ink,
-  });
-  const iconBtn = { ...btn(), padding: "6px 10px", fontSize: 12 };
+  const C = themeFor(dark);
+  const font = fonts.body;
+  const display = fonts.display;
 
   // The header action buttons — inline on desktop, stacked in the hamburger on phone.
   const closeMenu = () => setHeaderMenuOpen(false);
@@ -884,7 +868,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
     <div style={{ display: "flex", gap: 4 }}>
       {[["habits", "Habits"], ["since", "Since"]].map(([k, label]) => (
         <button key={k} onClick={() => { setTrackView(k); setArmedReset(null); }}
-          style={{ ...iconBtn, fontWeight: 600,
+          className="btn icon" style={{ fontWeight: 600,
             border: `1px solid ${trackView === k ? C.accent : C.border}`,
             background: trackView === k ? C.accent : "transparent",
             color: trackView === k ? C.accentInk : C.muted }}>{label}</button>
@@ -894,19 +878,19 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
 
   const headerActions = (
     <>
-      <button style={{ ...iconBtn, ...(overdueCount ? { borderColor: C.danger, color: C.danger } : soonCount ? { borderColor: C.amber, color: C.amber } : {}) }}
+      <button className="btn icon" style={{ ...(overdueCount ? { borderColor: C.danger, color: C.danger } : soonCount ? { borderColor: C.amber, color: C.amber } : {}) }}
         onClick={() => { setShowDeadlines(true); closeMenu(); }}>
         Deadlines{overdueCount ? ` · ${overdueCount} overdue` : soonCount ? ` · ${soonCount} soon` : ""}
       </button>
-      <button style={iconBtn} onClick={() => { setShowPrayerSettings(true); closeMenu(); }}>
+      <button className="btn icon" onClick={() => { setShowPrayerSettings(true); closeMenu(); }}>
         Prayer times{prayer.label ? ` · ${prayer.label}` : ""}
       </button>
-      <button style={iconBtn} onClick={() => { setShowStats(true); closeMenu(); }}>Stats</button>
-      <button style={iconBtn} onClick={() => { setShowLog(true); closeMenu(); }}>
+      <button className="btn icon" onClick={() => { setShowStats(true); closeMenu(); }}>Stats</button>
+      <button className="btn icon" onClick={() => { setShowLog(true); closeMenu(); }}>
         Distraction log{distractions.length ? ` (${distractions.length})` : ""}
       </button>
-      <button style={iconBtn} onClick={() => { setShowSettings(true); closeMenu(); }}>Timer settings</button>
-      <button style={iconBtn} onClick={() => { setDark((d) => !d); closeMenu(); }}>{dark ? "Light" : "Dark"}</button>
+      <button className="btn icon" onClick={() => { setShowSettings(true); closeMenu(); }}>Timer settings</button>
+      <button className="btn icon" onClick={() => { setDark((d) => !d); closeMenu(); }}>{dark ? "Light" : "Dark"}</button>
       {syncOn ? (
         <span title={accountEmail ? `Synced · ${accountEmail}` : "Synced across your devices"}
           style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 12, fontWeight: 600, color: C.accent,
@@ -920,30 +904,15 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         </span>
       )}
       {syncOn ? (
-        <button style={iconBtn} onClick={() => { onSignOut(); closeMenu(); }}>Sign out</button>
+        <button className="btn icon" onClick={() => { onSignOut(); closeMenu(); }}>Sign out</button>
       ) : cloudEnabled && onGoOnline ? (
-        <button style={iconBtn} onClick={() => { onGoOnline(); closeMenu(); }}>Sign in to sync</button>
+        <button className="btn icon" onClick={() => { onGoOnline(); closeMenu(); }}>Sign in to sync</button>
       ) : null}
     </>
   );
 
   return (
-    <div style={{ minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: font }}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap');
-        * { box-sizing: border-box; }
-        input, button, select { outline-offset: 2px; }
-        input:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid ${C.accent}; }
-        @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-        ::placeholder { color: ${C.muted}; opacity: .7; }
-        .row:hover .rowActions { opacity: 1; }
-        .rowActions { opacity: 0; transition: opacity .15s; }
-        .row:hover .grip { opacity: 1; }
-        .grip { opacity: 0; transition: opacity .15s; }
-        .grip:active { cursor: grabbing; }
-        @media (hover: none) { .rowActions, .grip { opacity: 1; } }
-        @keyframes toastIn { from { transform: translateY(8px); opacity: 0 } to { transform: none; opacity: 1 } }
-      `}</style>
+    <div className="app" style={{ ...themeVars(C), minHeight: "100vh", background: C.bg, color: C.ink, fontFamily: font }}>
 
       {/* ===== header ===== */}
       <header style={{
@@ -961,7 +930,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         {isPhone ? (
           <>
             <button aria-label="Menu" aria-expanded={headerMenuOpen}
-              style={{ ...iconBtn, fontSize: 18, lineHeight: 1, padding: "4px 10px" }}
+              className="btn icon" style={{ fontSize: 18, lineHeight: 1, padding: "4px 10px" }}
               onClick={(e) => { e.stopPropagation(); setHeaderMenuOpen((o) => !o); }}>☰</button>
             {headerMenuOpen && (
               <div onClick={(e) => e.stopPropagation()}
@@ -999,22 +968,16 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
         gap: 20, padding: 20, maxWidth: 1200, margin: "0 auto",
         gridTemplateColumns: "minmax(300px, 380px) 1fr",
       }}>
-        <style>{`@media (max-width: 1100px) {
-          main { grid-template-columns: 1fr !important; }
-          .timerPanel { position: static !important; top: auto !important; }
-        }`}</style>
 
         {/* ===== left: timer ===== */}
-        <section className="timerPanel" style={{
-          background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14,
+        <section className="timerPanel card" style={{
           padding: 22, alignSelf: "start", position: "sticky", top: 78,
           ...(isPhone ? { display: mobileTab === "focus" ? "block" : "none" } : {}),
         }}>
           <div style={{ display: "flex", gap: 6, marginBottom: 18 }}>
             {[["work", "Focus"], ["short", "Short break"], ["long", "Long break"]].map(([p, label]) => (
               <button key={p} onClick={() => switchPhase(p)}
-                style={{
-                  ...btn(phase === p), flex: 1, padding: "7px 4px", fontSize: 12,
+                className="btn" style={{ flex: 1, padding: "7px 4px", fontSize: 12,
                   background: phase === p ? C.accent : "transparent",
                   color: phase === p ? C.accentInk : C.muted,
                   border: phase === p ? `1px solid ${C.accent}` : `1px solid transparent`,
@@ -1038,11 +1001,11 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
           </div>
 
           <div style={{ display: "flex", gap: 8, justifyContent: "center", marginBottom: 14 }}>
-            <button style={{ ...btn(true), minWidth: 96 }} onClick={running ? pauseTimer : startTimer}>
+            <button className="btn primary" style={{ minWidth: 96 }} onClick={running ? pauseTimer : startTimer}>
               {running ? "Pause" : "Start"}
             </button>
-            <button style={btn()} onClick={() => resetTimer()}>Reset</button>
-            <button style={btn()} onClick={skipPhase}>Skip</button>
+            <button className="btn" onClick={() => resetTimer()}>Reset</button>
+            <button className="btn" onClick={skipPhase}>Skip</button>
           </div>
           <div style={{ fontSize: 11, color: C.muted, textAlign: "center", marginBottom: 14 }}>
             Space start/pause · N new item · D log a distraction
@@ -1052,16 +1015,16 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
             <div style={{ background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 10,
               padding: "10px 12px", fontSize: 13, marginBottom: 14, lineHeight: 1.5 }}>
               {banner.text}
-              <button onClick={() => setBanner(null)} style={{ ...iconBtn, marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
+              <button onClick={() => setBanner(null)} className="btn icon" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }}>ok</button>
             </div>
           )}
 
           <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14, marginBottom: 14 }}>
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", color: C.muted, marginBottom: 6 }}>ACTIVE TASK</div>
+            <div className="eyebrow">ACTIVE TASK</div>
             {activeTask ? (
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ fontSize: 14, fontWeight: 600, flex: 1 }}>{activeTask.title}</span>
-                <button style={iconBtn} onClick={() => setActiveTaskId(null)}>unlink</button>
+                <button className="btn icon" onClick={() => setActiveTaskId(null)}>unlink</button>
               </div>
             ) : (
               <div style={{ fontSize: 13, color: C.muted }}>
@@ -1075,33 +1038,31 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
           </div>
 
           <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14, marginBottom: 14 }}>
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", color: C.muted, marginBottom: 6 }}>PARK A DISTRACTION</div>
+            <div className="eyebrow">PARK A DISTRACTION</div>
             <div style={{ display: "flex", gap: 6 }}>
               <input ref={distractRef} value={distractText}
                 onChange={(e) => setDistractText(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && logDistraction()}
                 placeholder="Type it, drop it, back to work"
-                style={{ flex: 1, padding: "8px 10px", borderRadius: 8, fontSize: 13,
-                  border: `1px solid ${C.border}`, background: C.bg, color: C.ink, fontFamily: font }} />
-              <button style={btn()} onClick={logDistraction}>Park</button>
+                className="field" style={{ flex: 1 }} />
+              <button className="btn" onClick={logDistraction}>Park</button>
             </div>
           </div>
 
           <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14, fontSize: 13, color: C.muted,
             fontStyle: "italic", display: "flex", gap: 8, alignItems: "center" }}>
             <span style={{ flex: 1 }}>“{QUOTES[quoteIdx]}”</span>
-            <button style={{ ...iconBtn, fontStyle: "normal" }} onClick={() => setQuoteIdx((i) => (i + 1) % QUOTES.length)}>↻</button>
+            <button className="btn icon" style={{ fontStyle: "normal" }} onClick={() => setQuoteIdx((i) => (i + 1) % QUOTES.length)}>↻</button>
           </div>
         </section>
 
         {/* ===== right: hierarchy ===== */}
-        <section style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14,
-          padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
+        <section className="card" style={{ padding: isNarrow ? 14 : 22, minHeight: 500, minWidth: 0, overflowX: "hidden",
           ...(isPhone ? { display: mobileTab === "goals" ? "block" : "none" } : {}) }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, minHeight: 32 }}>
             {focusId && (
               <button onClick={zoomOut} title="Back up one level (Esc)"
-                style={{ ...btn(), padding: "6px 12px", minWidth: 0, overflow: "hidden",
+                className="btn" style={{ padding: "6px 12px", minWidth: 0, overflow: "hidden",
                   textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 ◀ {nodeById.get(nodeById.get(focusId)?.parentId)?.title ?? "All plans"}
               </button>
@@ -1109,13 +1070,13 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
             <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
               {undoStack.length > 0 && (
                 <button onClick={undo} title="Undo (⌘Z)"
-                  style={{ ...btn(), padding: "6px 10px", fontSize: 12, color: C.muted }}>
+                  className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>
                   ↶ Undo {undoStack[undoStack.length - 1].label}
                 </button>
               )}
               {redoStack.length > 0 && (
                 <button onClick={redo} title="Redo (⇧⌘Z)"
-                  style={{ ...btn(), padding: "6px 10px", fontSize: 12, color: C.muted }}>↷</button>
+                  className="btn" style={{ padding: "6px 10px", fontSize: 12, color: C.muted }}>↷</button>
               )}
             </div>
           </div>
@@ -1203,8 +1164,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
             onManage={() => setShowHabitManager(true)} compact={isNarrow}
             viewSwitch={trackSwitch} loc={habitLoc} now={now} />
         ) : (
-          <section style={{ background: C.surface, border: `1px solid ${C.border}`,
-            borderRadius: 14, padding: isNarrow ? 16 : 22 }}>
+          <section className="card" style={{ padding: isNarrow ? 16 : 22 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
               <div style={{ fontFamily: display, fontWeight: 700, fontSize: 15 }}>Track</div>
               {trackSwitch}
@@ -1224,13 +1184,13 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
       {/* ===== activity band (also the Activity tab on phone) ===== */}
       <div style={{ maxWidth: 1200, margin: "0 auto", padding: "0 20px 28px",
         ...(isPhone ? { display: mobileTab === "activity" ? "block" : "none", paddingTop: 20 } : {}) }}>
-        <section style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, padding: 22 }}>
+        <section className="card" style={{ padding: 22 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
             <div style={{ fontFamily: display, fontWeight: 700, fontSize: 15 }}>Activity</div>
             <div style={{ display: "flex", gap: 4 }}>
               {[["focus", "Focus"], ["habits", "Habits"]].map(([k, label]) => (
                 <button key={k} onClick={() => setActivityView(k)}
-                  style={{ ...iconBtn, fontWeight: 600,
+                  className="btn icon" style={{ fontWeight: 600,
                     border: `1px solid ${activityView === k ? C.accent : C.border}`,
                     background: activityView === k ? C.accent : "transparent",
                     color: activityView === k ? C.accentInk : C.muted }}>{label}</button>
@@ -1297,8 +1257,8 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
             “{confirmDelete.title}” and everything nested under it will be removed. This can't be undone.
           </div>
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button style={btn()} onClick={() => setConfirmDelete(null)}>Keep it</button>
-            <button style={{ ...btn(), background: C.danger, borderColor: C.danger, color: "#fff" }}
+            <button className="btn" onClick={() => setConfirmDelete(null)}>Keep it</button>
+            <button className="btn" style={{ background: C.danger, borderColor: C.danger, color: "#fff" }}
               onClick={() => { deleteNode(confirmDelete.id); setConfirmDelete(null); }}>Delete</button>
           </div>
         </Modal>
@@ -1323,11 +1283,11 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
                       {new Date(d.ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                     </span>
                     <span style={{ flex: 1 }}>{d.text}</span>
-                    <button style={iconBtn} onClick={() => setDistractions((x) => x.filter((y) => y.id !== d.id))}>done</button>
+                    <button className="btn icon" onClick={() => setDistractions((x) => x.filter((y) => y.id !== d.id))}>done</button>
                   </div>
                 ))}
               </div>
-              <button style={{ ...btn(), marginTop: 12 }} onClick={() => setDistractions([])}>Clear all</button>
+              <button className="btn" style={{ marginTop: 12 }} onClick={() => setDistractions([])}>Clear all</button>
             </>
           )}
         </Modal>
@@ -1344,7 +1304,7 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
                 : "Turn on desktop reminders, or rely on the in-app alerts."}
             </div>
             {notifState !== "granted" && notifState !== "unsupported" && (
-              <button style={btn(true)} onClick={enableReminders}>Enable reminders</button>
+              <button className="btn primary" onClick={enableReminders}>Enable reminders</button>
             )}
           </div>
           {deadlineItems.length === 0 ? (
@@ -1363,8 +1323,8 @@ export function AltitudeApp({ userId = null, syncOn = false, accountEmail, onSig
                         {st === "overdue" ? "Overdue · " : st === "soon" ? "Due soon · " : ""}{fmtDeadline(n.deadline)}
                       </div>
                     </div>
-                    <button style={iconBtn} onClick={() => { setFocusId(n.parentId); setShowDeadlines(false); }}>go</button>
-                    <button style={iconBtn} onClick={() => toggleDone(n.id)}>done</button>
+                    <button className="btn icon" onClick={() => { setFocusId(n.parentId); setShowDeadlines(false); }}>go</button>
+                    <button className="btn icon" onClick={() => toggleDone(n.id)}>done</button>
                   </div>
                 );
               })}
