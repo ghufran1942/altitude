@@ -67,7 +67,7 @@ export function PlanPanel({ C, font, display, ws, plan, addRef, isPhone, isNarro
           nest it as deep as you like later.
         </div>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {visibleRows.map(({ n, depth }) => (
           <React.Fragment key={n.id}>
             <NodeRow n={n} C={C} font={font} depth={depth}
