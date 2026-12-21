@@ -1,0 +1,23 @@
+# Everything on the main server in one Compose project: Altitude, AFFiNE and
+# the Cloudflare Tunnel.
+#
+#   cp .env.example .env              # on the server: turns the tunnel on
+#   docker compose up -d --build --wait
+#
+# Each included file reads the .env in its own folder (deploy/.env,
+# affine/.env, tunnel/.env), so the settings of the stacks never mix: both
+# Altitude and AFFiNE have a POSTGRES_PASSWORD and a BACKUP_DIR. Paths in
+# each file are relative to that file's folder. Make the .env files first:
+# see deploy/README.md, affine/README.md and tunnel/README.md.
+#
+# The tunnel starts only with the "tunnel" profile (it needs a token and a
+# Linux host). ./.env turns it on with COMPOSE_PROFILES=tunnel.
+#
+# deploy/smoke-test.sh, deploy/ha-test.sh and affine/backup-test.sh use the
+# stack files on their own, under their own project names.
+name: altitude
+
+include:
+  - deploy/compose.yml
+  - affine/compose.yml
+  # - tunnel/compose.yml

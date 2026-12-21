@@ -180,7 +180,8 @@ database/
   legacy-supabase/       the v1 Supabase schema, kept as the source for the data migration
 sandbox/                 Ubuntu + PostgreSQL 16 in Docker, for tests
 deploy/                  Docker Compose for the main server, smoke test, server guide
-affine/                  AFFiNE (notes and documents) as its own Compose project, same backups
+affine/                  AFFiNE (notes and documents), same backups
+compose.yml              starts deploy/, affine/ and tunnel/ as one Compose project
 tunnel/                  Cloudflare Tunnel: public HTTPS for both, no open router port
 offsite/                 Copies the backups of both to the cloud server (read-only pull)
 ```

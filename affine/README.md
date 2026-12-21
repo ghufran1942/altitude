@@ -1,11 +1,12 @@
 # AFFiNE
 
-AFFiNE (notes, documents, whiteboards), self-hosted as its own Docker Compose project.
-It shares nothing with Altitude at run time. It uses the same backup script as Altitude: `../database/backup.sh`.
+AFFiNE (notes, documents, whiteboards), self-hosted.
+The root `compose.yml` includes `affine/compose.yml`, so AFFiNE runs in one Compose project, `altitude`, with Altitude and the tunnel: `docker compose up -d` in the repository root starts all of them.
+AFFiNE still shares no network, database or settings with Altitude. Commands in this folder (`docker compose …`, `./restore.sh`, `./reset-password.sh`) act on AFFiNE's services only. Compose reports Altitude's containers as "orphan containers": that is expected. Never add `--remove-orphans`, because it deletes them. It uses the same backup script as Altitude: `../database/backup.sh`.
 
 `compose.yml` follows the official template of AFFiNE v0.27.4. Lines marked `CHANGED` differ from it:
 
-- **Backup service (added).** It writes a database dump and an archive of the uploaded files and `config/`. The files have mode 600: they hold password hashes and the server's private key. See "Backups".
+- **Backup service (added), named `affine-backup`**, because Altitude has a service named `backup` in the same project. It writes a database dump and an archive of the uploaded files and `config/`. The files have mode 600: they hold password hashes and the server's private key. See "Backups".
 - **Database health check over TCP.** During its first start, the database answers on its socket before it is ready, so the official check passes too early.
 - **The database has a password** (official: `trust`, no password). `POSTGRES_PASSWORD` in `.env` is required.
 - **The search indexer is on** (official: off), with an added `indexer` service (Manticore Search `10.1.0`, the version AFFiNE's own CI tests `0.27.4` with). Its data is in `data/manticore/`. It is not backed up: AFFiNE rebuilds it from the database.
@@ -14,6 +15,7 @@ It shares nothing with Altitude at run time. It uses the same backup script as A
 - **The port is published on `127.0.0.1` only.** The official template publishes it on every network interface. The Cloudflare Tunnel in `../tunnel/` gives AFFiNE its public HTTPS address, `https://notes.<your-domain>`.
 - **`config.example.json` trusts Cloudflare's client-address header** (`auth.trustedCloudflareHeaders`). Behind the tunnel, every request comes from `127.0.0.1`, so without this setting the limits on repeated login attempts would treat all visitors as one. The setting is safe only while the port is reachable through the tunnel alone.
 - **Version, port and folders come from `.env`.** This also lets `backup-test.sh` run next to a real installation.
+- **Project name `altitude`** (official: `affine`), the name in the root `compose.yml`. Commands run in this folder then reach the same containers. Under another name they would start a second AFFiNE on the same data folders.
 - **No fixed container names.** Use `docker compose exec postgres …` in place of the official docs' `docker exec affine_postgres …`.
 
 ## Setup on the server
@@ -35,6 +37,7 @@ Run these commands in `affine/` in the repository checkout. The checkout must st
    ```bash
    docker compose up -d
    ```
+   This starts AFFiNE only. To start everything, run `docker compose up -d` in the repository root.
    The first start takes about 1 to 3 minutes. The migration job runs, then the server starts.
 4. Set up the tunnel (`../tunnel/README.md`). Then open `https://notes.<your-domain>/`. The first visit goes to `/admin/setup`, where you create the admin account: do this at once, because until then anyone who opens the address could create it. Server settings are at `/admin/settings`.
 5. In AFFiNE Desktop, open the workspace list at the top left, add your server, and sign in. Make each workspace on the server: a local workspace stays on one device.
@@ -56,7 +59,7 @@ The `backup` service writes two files every `BACKUP_EVERY_HOURS` (default 24) to
 To make one backup now:
 
 ```bash
-docker compose run --rm -e BACKUP_ONCE=1 backup
+docker compose run --rm -e BACKUP_ONCE=1 affine-backup
 ```
 
 These files are on the same server as the data. `../offsite/` copies them to the cloud server. See `../offsite/README.md`.
@@ -117,7 +120,7 @@ The version changes only when you change `AFFINE_VERSION`. Image tags have no `v
    AFFINE_VERSION=<new> ./backup-test.sh
    ```
    Go on only if it prints `all passed`.
-4. Make a backup: `docker compose run --rm -e BACKUP_ONCE=1 backup`
+4. Make a backup: `docker compose run --rm -e BACKUP_ONCE=1 affine-backup`
 5. Set `AFFINE_VERSION=<new>` in `.env`.
 6. Run `docker compose pull`, then `docker compose up -d`. The migration job updates the database.
 7. Check that you can sign in, open documents and upload a file.

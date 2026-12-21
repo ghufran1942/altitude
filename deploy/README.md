@@ -8,6 +8,17 @@ How to run Altitude's three blocks with Docker Compose: on the main server (loca
 | `backend` | Rust API (`backend/Dockerfile`) | nothing |
 | `db` | PostgreSQL 16 (`database/Dockerfile`) | `DB_PUBLISH_ADDR:5432`, default `127.0.0.1` only |
 
+## Everything in one command
+
+The root `compose.yml` includes `deploy/compose.yml`, `affine/compose.yml` and `tunnel/compose.yml` as one Compose project, `altitude`. Each stack keeps its own `.env`. Make those first (this guide, `affine/README.md`, `tunnel/README.md`), then, in the repository root:
+
+```bash
+cp .env.example .env                 # turns the tunnel on; leave it out on a machine with no tunnel
+docker compose up -d --build --wait
+```
+
+The commands in this guide still work: `docker compose -f deploy/compose.yml …` acts on Altitude's services only. Compose then reports AFFiNE and the tunnel as "orphan containers". That is expected. **Never add `--remove-orphans` to them:** it deletes the AFFiNE and tunnel containers.
+
 ## Main server (local)
 
 Requirements: Docker Engine with the Compose plugin, and a clone of this repository.

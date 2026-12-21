@@ -6,13 +6,24 @@
 #   notes.<your-domain>     ->  http://localhost:3010   (affine/compose.yml)
 # Host networking lets the connector reach those ports on 127.0.0.1, so the
 # stacks never publish them on a public address. Needs a Linux host.
-name: tunnel
+#
+# The connector starts only with the "tunnel" profile. tunnel/.env sets
+# COMPOSE_PROFILES=tunnel for this file alone; the root compose.yml needs it
+# in ./.env. The token is not checked here (":-", not ":?"): Compose checks
+# every variable before it applies profiles, so a required token would stop
+# the root compose.yml from loading on a machine with no tunnel. With the
+# profile on and no token, cloudflared exits with an error: see its logs.
+#
+# The project is "altitude", the name in the root compose.yml, so commands
+# run with this file alone reach the same container.
+name: altitude
 
 services:
   cloudflared:
     image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:-2026.12.2}
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in tunnel/.env}
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     network_mode: host
+    profiles: [tunnel]
     restart: unless-stopped

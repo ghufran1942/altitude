@@ -94,13 +94,13 @@ signup=$(curl -s -X POST "$url/api/auth/sign-in" -H 'content-type: application/j
 storage 'echo kept > /root/.affine/storage/backup-test-before.txt'
 make_document && pass "test document created" || fail "test document not created"
 search_finds zebrafish && pass "search finds the document (indexer)" || fail "search does not find the document"
-docker compose run --rm --no-deps -e PGPASSWORD=wrong --entrypoint psql backup -h postgres -U affine -d affine -c 'select 1' >/dev/null 2>&1 \
+docker compose run --rm --no-deps -e PGPASSWORD=wrong --entrypoint psql affine-backup -h postgres -U affine -d affine -c 'select 1' >/dev/null 2>&1 \
   && fail "database accepts a wrong password" || pass "database refuses a wrong password"
-docker compose run --rm --no-deps -e PGPASSWORD= --entrypoint psql backup -h postgres -U affine -d affine -w -c 'select 1' >/dev/null 2>&1 \
+docker compose run --rm --no-deps -e PGPASSWORD= --entrypoint psql affine-backup -h postgres -U affine -d affine -w -c 'select 1' >/dev/null 2>&1 \
   && fail "database accepts no password" || pass "database refuses a login without password"
 
 echo "== backup"
-docker compose run --rm -e BACKUP_ONCE=1 backup
+docker compose run --rm -e BACKUP_ONCE=1 affine-backup
 dump=$(ls "$BACKUP_DIR"/affine-*.dump 2>/dev/null | tail -1 || true)
 [ -n "$dump" ] && pass "dump written: $(basename "$dump")" || { fail "no dump"; exit 1; }
 [ -f "${dump%.dump}.files.tar.gz" ] && pass "file archive written" || fail "no file archive"

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Logical backups with pg_dump, in custom format (restore with pg_restore).
-# Runs as the `backup` service in deploy/compose*.yml and affine/compose.yml.
+# Runs as the `backup` service in deploy/compose*.yml and the `affine-backup`
+# service in affine/compose.yml.
 #
 #   PGHOST, PGUSER, PGPASSWORD, PGDATABASE   the database to dump
 #   BACKUP_DIR            where dumps go (default /backups)

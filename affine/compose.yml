@@ -1,8 +1,12 @@
-# AFFiNE (notes and documents), self-hosted, as its own Compose project.
+# AFFiNE (notes and documents), self-hosted. The root compose.yml includes
+# this file, so AFFiNE runs in one project with Altitude and the tunnel.
 # Based on the official template of AFFiNE v0.27.4:
 #   https://github.com/toeverything/AFFiNE/releases/download/v0.27.4/docker-compose.yml
 # Changes from it are marked "CHANGED". Setup and restore: README.md.
-name: affine
+# CHANGED: the project is "altitude", the name in the root compose.yml, so
+# commands run in this folder reach the same containers. Under another name
+# they would start a second AFFiNE on the same data folders.
+name: altitude
 
 x-affine-env: &affine-env
   - REDIS_SERVER_HOST=redis
@@ -101,7 +105,9 @@ services:
   # CHANGED: added. Same backup as Altitude (../database/backup.sh): every
   # BACKUP_EVERY_HOURS a pg_dump plus an archive of the uploaded files and the
   # config, kept BACKUP_KEEP_DAYS days in BACKUP_DIR.
-  backup:
+  # Named affine-backup, not backup: the root compose.yml also includes
+  # Altitude, which has its own backup service.
+  affine-backup:
     image: pgvector/pgvector:pg16
     entrypoint: ['sh', '/usr/local/bin/backup.sh']
     environment:

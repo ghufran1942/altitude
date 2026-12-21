@@ -19,7 +19,7 @@ Requirements:
 ## Setup (once)
 
 1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels → Create a tunnel**. Choose **Cloudflared** and name it, for example `home`.
-2. Copy the token from the install command (the long value after `--token`) into `tunnel/.env`:
+2. Copy the token from the install command (the long value after `--token`) into `tunnel/.env`. Keep `COMPOSE_PROFILES=tunnel` from the example:
    ```bash
    cp tunnel/.env.example tunnel/.env
    chmod 600 tunnel/.env      # then paste the token after TUNNEL_TOKEN=
@@ -33,11 +33,13 @@ Requirements:
    - In `deploy/.env`, `HTTP_PUBLISH_ADDR=127.0.0.1`.
    - In `affine/.env`, `AFFINE_PUBLISH_ADDR=127.0.0.1`.
 5. In `affine/config/config.json`, set `"externalUrl": "https://notes.<your-domain>"`. Then restart AFFiNE: `docker compose -f affine/compose.yml up -d`.
-6. Start the connector:
+6. Turn the tunnel on for the root `compose.yml`, then start it:
    ```bash
-   docker compose -f tunnel/compose.yml up -d
-   docker compose -f tunnel/compose.yml logs --tail 20   # look for "Registered tunnel connection"
+   cp .env.example .env      # COMPOSE_PROFILES=tunnel
+   docker compose up -d
+   docker compose logs cloudflared --tail 20   # look for "Registered tunnel connection"
    ```
+   The connector starts only with the `tunnel` profile. `./.env` turns it on for the root `compose.yml`, and `tunnel/.env` turns it on for `docker compose -f tunnel/compose.yml` on its own (as in "Failover").
 7. Check both sites:
    - `https://altitude.<your-domain>/readyz` must return `"role": "primary"`.
    - `https://notes.<your-domain>/` must open the AFFiNE sign-in page.

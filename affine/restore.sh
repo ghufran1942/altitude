@@ -11,7 +11,7 @@
 # 5. Starts a rebuild of the search index: the dump marks the workspaces as
 #    indexed, but the new index is empty. Empties Redis (cache and job queues
 #    only), so the auto-indexer starts again at the first workspace.
-# 6. Starts the whole stack again.
+# 6. Starts AFFiNE again. Altitude and the tunnel are not touched.
 #
 # config/private.key is restored: the database holds data encrypted with it
 # (AI provider keys) and tokens signed with it. A different key is kept as
@@ -20,13 +20,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# .env, as Compose reads it: values already set in the shell win.
+# The two folders from .env, as Compose reads them: values already set in the
+# shell win. Only these two: the stack runs in the root project with Altitude,
+# and exported values such as POSTGRES_PASSWORD would override deploy/.env.
 if [ -f .env ]; then
   while IFS='=' read -r key value; do
-    [[ $key =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
+    case $key in AFFINE_DATA_DIR|AFFINE_CONFIG_DIR) ;; *) continue ;; esac
     [ -n "${!key+x}" ] || export "$key=$value"
   done < .env
 fi
+
+# compose.yml shares the project "altitude" with Altitude and the tunnel.
+# Altitude's containers are not in this file: do not warn about them.
+export COMPOSE_IGNORE_ORPHANS=true
 
 dump="${1:?usage: restore.sh <backup .dump file>}"
 [ -f "$dump" ] || { echo "restore: no such file: $dump" >&2; exit 1; }
@@ -42,7 +48,7 @@ config="$(cd "${AFFINE_CONFIG_DIR:-./config}" && pwd -P)"
 image=pgvector/pgvector:pg16
 
 echo "restore: from $(basename "$dump")"
-docker compose stop affine backup >/dev/null 2>&1 || true
+docker compose stop affine affine-backup >/dev/null 2>&1 || true
 # Remove the containers that mount the data folder, so they mount the new one.
 docker compose stop postgres indexer >/dev/null 2>&1 || true
 docker compose rm -f postgres indexer >/dev/null 2>&1 || true
@@ -62,7 +68,7 @@ for _ in $(seq 1 60); do
 done
 
 echo "restore: loading the dump"
-docker compose run --rm --no-deps -v "$dump":/restore/db.dump:ro --entrypoint pg_restore backup \
+docker compose run --rm --no-deps -v "$dump":/restore/db.dump:ro --entrypoint pg_restore affine-backup \
   -h postgres -U affine -d affine --clean --if-exists --no-owner --no-privileges /restore/db.dump
 
 echo "restore: unpacking the uploaded files"
@@ -87,6 +93,6 @@ docker compose up -d redis >/dev/null
 docker compose exec -T redis redis-cli FLUSHALL >/dev/null
 
 echo "restore: starting AFFiNE"
-docker compose up -d >/dev/null
+docker compose up -d affine affine-backup >/dev/null
 echo "restore: done. Check that you can sign in and open your documents."
 echo "restore: search fills again within minutes (the auto-indexer runs every 30 seconds)."
