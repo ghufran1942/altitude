@@ -3,10 +3,65 @@
 //! Every function takes the one connection of the sync run; only `sync.rs` opens and commits
 //! the transaction (ST-26). Every statement is limited by `user_id` (ST-25).
 
+use std::collections::{HashMap, HashSet};
+
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::ynab::model::LinkKind;
+use crate::ynab::map_accounts::AccountKind;
+use crate::ynab::model::{Known, LinkKind};
+
+/// State from earlier syncs: payee names, linked subtransaction ids and linked credit accounts
+/// by name (R-066).
+pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sqlx::Error> {
+    let payees: Vec<(String, String)> =
+        sqlx::query_as("select ynab_id, name from ynab_payees where user_id = $1")
+            .bind(user)
+            .fetch_all(&mut *conn)
+            .await?;
+
+    let subtransaction_ids: Vec<String> =
+        sqlx::query_scalar("select ynab_id from ynab_links where user_id = $1 and kind = $2")
+            .bind(user)
+            .bind(LinkKind::Subtransaction.as_str())
+            .fetch_all(&mut *conn)
+            .await?;
+
+    let credit_accounts: Vec<(String, String)> = sqlx::query_as(
+        "select a.name, l.ynab_id from ynab_links l \
+         join accounts a on a.id = l.altitude_id and a.user_id = l.user_id \
+         where l.user_id = $1 and l.kind = $2 and a.kind = $3",
+    )
+    .bind(user)
+    .bind(LinkKind::Account.as_str())
+    .bind(AccountKind::Credit.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(Known {
+        payees: payees.into_iter().collect::<HashMap<_, _>>(),
+        subtransaction_ids: subtransaction_ids.into_iter().collect::<HashSet<_>>(),
+        credit_accounts: credit_accounts.into_iter().collect::<HashMap<_, _>>(),
+    })
+}
+
+/// Delete the user's transactions, allocations, envelopes, accounts, YNAB links and YNAB payees
+/// before a replace sync, in foreign key order. Step S09 adds the category groups and the reset
+/// of `paychecks.splits`, which complete R-065 and D-6.
+pub async fn replace_all(conn: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
+    let statements = [
+        "delete from transactions where user_id = $1",
+        "delete from allocations where user_id = $1",
+        "delete from envelopes where user_id = $1",
+        "delete from accounts where user_id = $1",
+        "delete from ynab_links where user_id = $1",
+        "delete from ynab_payees where user_id = $1",
+    ];
+    for sql in statements {
+        sqlx::query(sql).bind(user).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
 
 /// The Altitude id linked to a YNAB id of one kind, if any (D-2).
 pub async fn link_get(
