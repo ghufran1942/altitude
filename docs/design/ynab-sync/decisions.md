@@ -115,3 +115,15 @@ The architect proposed these, adjusted to the answers above. Each one stands unl
 | K12 | n/a (pull only) |
 | K13 | Q8: settled by S3 (`api-1.json`) |
 | K14, K15, K16 | n/a |
+
+## Addendum 2026-12-23: CI coverage of budget-v2
+
+Question: GitHub runs scheduled workflows from the copy of `ci.yml` on the repository default branch `main` (v1 code), so `ref: budget-v2` on the scheduled `t3` never takes effect, and pushes to `budget-v2` start no CI. How does CI cover `budget-v2`?
+
+Answer: **Push trigger, manual t3.**
+
+- `budget-v2` is in `on.push.branches`; jobs `t1` and `t2` run on each push to `budget-v2`.
+- Job `t2` and job `steps` use `budget-v2` as their base branch.
+- Job `t3` runs `cargo test --release --locked -- --ignored` in `backend/` when dispatched manually (`workflow_dispatch`) from `budget-v2`; it checks out the dispatched ref.
+- The nightly `schedule` stays on `main`, unchanged.
+- Recorded in `guardrails.md` G-24, G-25 and `plan.md` Z07.

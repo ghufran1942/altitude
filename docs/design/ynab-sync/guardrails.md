@@ -1,6 +1,6 @@
 # ynab-sync: guardrails
 
-Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landing (`CHECK_T1`, `T1_BUDGET` 600 s); T2 integration commit in CI (`.github/workflows/ci.yml` jobs `t1`, `t2`, `steps`), gates landing; T3 scheduled CI job `t3`, reports only.
+Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landing (`CHECK_T1`, `T1_BUDGET` 600 s); T2 integration commit in CI (`.github/workflows/ci.yml` jobs `t1`, `t2`, `steps`), gates landing; T3 CI job `t3`, nightly from `main` and manual (`workflow_dispatch`) from `budget-v2`, reports only.
 
 | ID | Invariant | Tier | Mechanism | Exists |
 | --- | --- | --- | --- | --- |
@@ -27,7 +27,8 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-21 | Coverage floor for the backend | T2 | `cargo llvm-cov --locked --fail-under-lines <floor>` in CI job `t2` after `sandbox/run.sh`; floor = line coverage of `budget-v2` measured when the step runs, rounded down to a multiple of 5 | no |
 | G-22 | Mutation testing of changed backend files | T2 | `cargo mutants --in-diff <diff of the integration branch against budget-v2>` in CI job `t2` after `sandbox/run.sh`; a missed mutant fails the job | no |
 | G-23 | NFR R-027 (T3 part), R-097, R-098: timeout behaviour, scheduler period, 10 000-transaction run in at most 60 s | T3 | CI job `t3` runs `sandbox/run.sh` and `cargo test --release --locked -- --ignored` in `backend/` | no |
-| G-24 | T3 tests the code of the pipeline's default branch | T3 | CI job `t3` checks out `budget-v2` (`actions/checkout` with `ref: budget-v2`); the repository default branch `main` has the v1 code | no |
+| G-24 | CI runs on the pipeline's default branch `budget-v2`, not only on the repository default branch `main` (v1 code) | T2 | `.github/workflows/ci.yml`: `budget-v2` in `on.push.branches`, so jobs `t1` and `t2` run on each push to `budget-v2`; the `t2` job `if` accepts `github.ref_name == 'budget-v2'`; the `steps` job sets `DEFAULT: budget-v2` as its base | no |
+| G-25 | T3 tests the code of `budget-v2` | T3 | CI job `t3` runs on `workflow_dispatch` dispatched from `budget-v2` and checks out the dispatched ref (no `ref:` override); the nightly `schedule` runs `main`'s copy of `ci.yml` and stays unchanged (decisions.md Addendum 2026-12-23) | no |
 
 ## Guardrail steps
 
@@ -41,4 +42,4 @@ Rows with `Exists: no` become chain `guardrails` in `plan.md`:
 | Z04 | G-20 |
 | Z05 | G-21 |
 | Z06 | G-22 |
-| Z07 | G-23, G-24 |
+| Z07 | G-23, G-24, G-25 |
