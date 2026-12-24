@@ -11,6 +11,7 @@ use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::ynab::model::SyncMode;
 use altitude_backend::ynab::sync::{run_sync, SyncError};
 use fake_ynab::FakeYnab;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -621,5 +622,133 @@ async fn database_failure_rolls_back_the_whole_run() {
         "{text}"
     );
     assert_eq!((s.5, s.6), (false, true));
+    guard.drop_db(pool).await;
+}
+
+/// Holds the advisory lock of `user` until the returned transaction ends.
+async fn hold_lock(pool: &PgPool, user: Uuid) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("select pg_advisory_xact_lock(84211, hashtext($1::uuid::text))")
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
+async fn state_rows(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar("select coalesce(jsonb_agg(to_jsonb(t)), '[]') from ynab_sync_state t")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// R-086, D-8: while another transaction holds the user's lock, a run of either mode is Busy,
+// sends no request and stores no outcome; after the release it runs.
+#[tokio::test]
+async fn run_with_lock_held_returns_busy() {
+    let (pool, guard, user) = setup().await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let config = cfg(&fake, Some(PLAN));
+
+    // Delta too: the lock comes before the first-sync check (D-9).
+    let held = hold_lock(&pool, user).await;
+    for mode in [SyncMode::Delta, SyncMode::Replace] {
+        let err = run_sync(&pool, &config, user, mode).await.unwrap_err();
+        assert!(matches!(err, SyncError::Busy), "{mode:?}: {err:?}");
+        assert_eq!(err.to_string(), "a sync is already running");
+    }
+    assert!(fake.requests().is_empty());
+    assert_eq!(state_rows(&pool).await, serde_json::json!([]));
+    held.rollback().await.unwrap();
+
+    replace(&pool, &fake, Some(PLAN), user).await;
+    let before = (snapshot(&pool).await, state_rows(&pool).await);
+    let held = hold_lock(&pool, user).await;
+    for mode in [SyncMode::Delta, SyncMode::Replace] {
+        let err = run_sync(&pool, &config, user, mode).await.unwrap_err();
+        assert!(matches!(err, SyncError::Busy), "{mode:?}: {err:?}");
+    }
+    assert_eq!(fake.requests().len(), 1);
+    assert_eq!((snapshot(&pool).await, state_rows(&pool).await), before);
+    held.rollback().await.unwrap();
+    guard.drop_db(pool).await;
+}
+
+// R-086, D-8: the lock is per user, and a run holds it in the transaction that writes.
+#[tokio::test]
+async fn run_holds_its_own_users_lock_while_it_writes() {
+    let (pool, guard, user) = setup().await;
+    sqlx::raw_sql(
+        "create function need_lock() returns trigger language plpgsql as $$
+         begin
+           if not exists (select 1 from pg_locks where locktype = 'advisory' and granted
+                          and pid = pg_backend_pid() and classid = 84211
+                          and objid = hashtext(new.user_id::text)::oid and objsubid = 2) then
+             raise exception 'write without the user lock';
+           end if;
+           return new;
+         end $$;
+         create trigger need_lock before insert on accounts
+           for each row execute function need_lock();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let held = hold_lock(&pool, Uuid::new_v4()).await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    assert_eq!(accounts(&pool).await.len(), 1);
+    held.rollback().await.unwrap();
+    guard.drop_db(pool).await;
+}
+
+// R-087, D-8: on a database in recovery a run is Standby before any other check, sends no
+// request and stores no outcome.
+#[tokio::test]
+async fn run_on_standby_returns_standby() {
+    let (pool, guard, user) = setup().await;
+    let db: String = sqlx::query_scalar("select current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&format!(
+        "create schema fake;
+         create function fake.pg_is_in_recovery() returns boolean language sql as 'select true';
+         alter database {db} set search_path = fake, public, pg_catalog;"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The search path applies to new connections only.
+    let standby = PgPoolOptions::new()
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let in_recovery: bool = sqlx::query_scalar("select pg_is_in_recovery()")
+        .fetch_one(&standby)
+        .await
+        .unwrap();
+    assert!(in_recovery);
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    // With the lock held, so that a lock check before the standby check would answer Busy.
+    let held = hold_lock(&pool, user).await;
+    for mode in [SyncMode::Replace, SyncMode::Delta] {
+        let err = run_sync(&standby, &cfg(&fake, Some(PLAN)), user, mode)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyncError::Standby), "{mode:?}: {err:?}");
+        assert_eq!(err.to_string(), "the server is a read-only standby");
+    }
+    assert!(fake.requests().is_empty());
+    assert_eq!(state_rows(&pool).await, serde_json::json!([]));
+    assert!(accounts(&pool).await.is_empty());
+    held.rollback().await.unwrap();
+    standby.close().await;
     guard.drop_db(pool).await;
 }

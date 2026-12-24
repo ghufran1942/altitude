@@ -80,12 +80,18 @@ pub struct LastRun {
     pub report: Option<SyncReport>,
 }
 
+/// The first key of the per-user advisory lock of a run; the second is
+/// `hashtext(user_id::text)` (D-8).
+const SYNC_LOCK_CLASS: i32 = 84211;
+
 /// Runs one sync of `user` in one database transaction: fetch the plan export, apply it and
 /// store plan, knowledge and the ok outcome (R-082, R-092, R-148). Replace mode first removes
 /// the user's budget data. Delta mode sends the stored knowledge (R-083, R-149) and is refused
 /// with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the stored
 /// plan (R-089). A run that fails in the fetch, the mapping or the database work rolls back in
 /// full and then stores the error outcome (R-085, R-092, D-9); a refused run stores nothing.
+/// A run on a standby returns `Standby` (R-087) and a run while another run of the same user
+/// holds its lock returns `Busy` (R-086), both before any request.
 pub async fn run_sync(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -116,8 +122,9 @@ pub async fn run_sync(
     result
 }
 
-/// The steps of one run after `started_at`: plan check, fetch, and the database work in one
-/// transaction, which is rolled back when a step fails.
+/// The steps of one run after `started_at`, all in one transaction that is rolled back when a
+/// step fails: standby check (R-087), user lock (R-086), plan check, fetch, map, apply and the
+/// stored outcome, in the D-8 and D-9 order.
 async fn sync_once(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -125,22 +132,42 @@ async fn sync_once(
     mode: SyncMode,
     started_at: DateTime<Utc>,
 ) -> Result<SyncReport, SyncError> {
-    let (plan_id, last_knowledge) = match mode {
-        SyncMode::Replace => match &cfg.plan_id {
-            Some(id) => (id.clone(), None),
-            // Plan selection without YNAB_PLAN_ID is step S11 (R-088).
-            None => return Err(SyncError::NotConfigured),
-        },
-        SyncMode::Delta => delta_start(pool, cfg, user).await?,
-    };
-    let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
-    let export = client
-        .get_plan(&plan_id, last_knowledge)
-        .await
-        .map_err(SyncError::Ynab)?;
-
     let mut tx = pool.begin().await.map_err(SyncError::Db)?;
     let work = async {
+        // Unqualified, so that a test can replace it through the search path (R-087).
+        let in_recovery: bool = sqlx::query_scalar("select pg_is_in_recovery()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(SyncError::Db)?;
+        if in_recovery {
+            return Err(SyncError::Standby);
+        }
+        // The try form: a second run of the same user returns Busy and does not wait (D-8).
+        let locked: bool =
+            sqlx::query_scalar("select pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))")
+                .bind(SYNC_LOCK_CLASS)
+                .bind(user)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(SyncError::Db)?;
+        if !locked {
+            return Err(SyncError::Busy);
+        }
+
+        let (plan_id, last_knowledge) = match mode {
+            SyncMode::Replace => match &cfg.plan_id {
+                Some(id) => (id.clone(), None),
+                // Plan selection without YNAB_PLAN_ID is step S11 (R-088).
+                None => return Err(SyncError::NotConfigured),
+            },
+            SyncMode::Delta => delta_start(&mut tx, cfg, user).await?,
+        };
+        let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
+        let export = client
+            .get_plan(&plan_id, last_knowledge)
+            .await
+            .map_err(SyncError::Ynab)?;
+
         if mode == SyncMode::Replace {
             apply::replace_all(&mut tx, user)
                 .await
@@ -197,14 +224,14 @@ async fn sync_once(
 /// when no knowledge is stored (R-084) and with `PlanChanged` when `YNAB_PLAN_ID` differs from
 /// the stored plan (R-089). Without `YNAB_PLAN_ID` the stored plan is used (R-088).
 async fn delta_start(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     cfg: &YnabConfig,
     user: Uuid,
 ) -> Result<(String, Option<i64>), SyncError> {
     let row: Option<(Option<String>, Option<i64>)> =
         sqlx::query_as("select plan_id, server_knowledge from ynab_sync_state where user_id = $1")
             .bind(user)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(SyncError::Db)?;
     let (stored, knowledge) = match row {
