@@ -13,4 +13,5 @@ pub mod map_months;
 pub mod map_transactions;
 pub mod model;
 pub mod money;
+pub mod sync;
 pub mod wire;
