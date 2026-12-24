@@ -2,13 +2,13 @@ name: ci
 
 # Owned by the integrator agent (/devteam:init fits it to the project's toolchain).
 #   t1    every push: the full check (CHECK_T1 from .devteam/config)
-#   t2    integration/** and the default branch: audit, secret scan, coverage,
+#   t2    integration/**, budget-v2 and the default branch: audit, secret scan, coverage,
 #         mutation testing of changed files. Landing waits for it when CI_GATE=1.
 #   steps integration/**: the t0 check at every step commit
-#   t3    scheduled: performance and wall-clock tests, full mutation run. Reports only.
+#   t3    nightly (runs from main's copy) and manual from budget-v2: performance and wall-clock tests, full mutation run. Reports only.
 on:
   push:
-    branches: [main, master, v2, 'chain/**', 'integration/**']
+    branches: [main, master, v2, budget-v2, 'chain/**', 'integration/**']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
           bash -c "${CHECK_T1:-$CHECK}"
 
   t2:
-    if: github.event_name != 'schedule' && (startsWith(github.ref_name, 'integration/') || github.ref_name == github.event.repository.default_branch)
+    if: github.event_name != 'schedule' && (startsWith(github.ref_name, 'integration/') || github.ref_name == 'budget-v2' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -125,7 +125,7 @@ jobs:
 
       - name: Check each step (t0)
         env:
-          DEFAULT: ${{ github.event.repository.default_branch }}
+          DEFAULT: budget-v2
         run: |
           set -a; . .devteam/config; set +a
           cmd="${CHECK_T0:-${CHECK_T1:-$CHECK}}"
@@ -167,4 +167,9 @@ jobs:
         run: |
           npm audit --audit-level=moderate
           cargo install cargo-audit --locked -q && (cd ../backend && cargo audit)
-          echo "t3: no slow tests exist yet"
+
+      - name: Test database (sandbox)
+        run: sandbox/run.sh
+      - name: Ignored backend tests (budget-v2)
+        working-directory: backend
+        run: cargo test --release --locked -- --ignored
