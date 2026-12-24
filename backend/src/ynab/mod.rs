@@ -1,5 +1,6 @@
 //! YNAB sync: wire types, client, mapping and apply.
 
+pub mod apply;
 pub mod client;
 pub mod map;
 pub mod map_accounts;
