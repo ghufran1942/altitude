@@ -29,6 +29,7 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-23 | NFR R-027 (T3 part), R-097, R-098: timeout behaviour, scheduler period, 10 000-transaction run in at most 60 s | T3 | CI job `t3` runs `sandbox/run.sh` and `cargo test --release --locked -- --ignored` in `backend/` | no |
 | G-24 | CI runs on the pipeline's default branch `budget-v2`, not only on the repository default branch `main` (v1 code) | T2 | `.github/workflows/ci.yml`: `budget-v2` in `on.push.branches`, so jobs `t1` and `t2` run on each push to `budget-v2`; the `t2` job `if` accepts `github.ref_name == 'budget-v2'`; the `steps` job sets `DEFAULT: budget-v2` as its base | no |
 | G-25 | T3 tests the code of `budget-v2` | T3 | CI job `t3` runs on `workflow_dispatch` dispatched from `budget-v2` and checks out the dispatched ref (no `ref:` override); the nightly `schedule` runs `main`'s copy of `ci.yml` and stays unchanged (decisions.md Addendum 2026-12-23) | no |
+| G-26 | G-19 exception: `cargo audit` ignores only advisories of crates that are in `backend/Cargo.lock` but in no build; each ignored ID has a comment that names the crate and states that it is not compiled; an entry is removed when the lock file no longer holds the crate | T2 | `[advisories] ignore` in `backend/.cargo/audit.toml`, read by `cargo audit` in `backend/` in CI jobs `t2` and `t3`: RUSTSEC-2026-0459 (libsqlite3-sys 0.30.1, sqlx-sqlite), RUSTSEC-2023-0071 (rsa 0.9.10, sqlx-mysql) (decisions.md Addendum 2026-12-23, cargo audit) | no |
 
 ## Guardrail steps
 
@@ -43,3 +44,4 @@ Rows with `Exists: no` become chain `guardrails` in `plan.md`:
 | Z05 | G-21 |
 | Z06 | G-22 |
 | Z07 | G-23, G-24, G-25 |
+| Z08 | G-26 |

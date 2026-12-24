@@ -33,6 +33,7 @@
 | Z05 | guardrails | Add the backend line-coverage floor to CI job t2 | - | .github/workflows/ci.yml | sandbox/run.sh | - | `grep -q 'cargo llvm-cov' .github/workflows/ci.yml` |
 | Z06 | guardrails | Add mutation testing of changed backend files to CI job t2 | - | .github/workflows/ci.yml | sandbox/run.sh | - | `grep -q 'cargo mutants' .github/workflows/ci.yml` |
 | Z07 | guardrails | Cover budget-v2 in CI: push trigger, t2 branch filter, steps base, manual t3 with the ignored backend tests | - | .github/workflows/ci.yml | sandbox/run.sh | - | `grep -Eq '^ +branches: \[[^]]*budget-v2' .github/workflows/ci.yml && grep -q "github.ref_name == 'budget-v2'" .github/workflows/ci.yml && grep -q 'DEFAULT: budget-v2' .github/workflows/ci.yml && grep -q "github.event_name == 'workflow_dispatch'" .github/workflows/ci.yml && grep -q 'cargo test --release --locked -- --ignored' .github/workflows/ci.yml && ! grep -q 'ref: budget-v2' .github/workflows/ci.yml` |
+| Z08 | guardrails | Allow-list the two advisories of the uncompiled sqlx drivers in the backend cargo audit configuration | - | backend/.cargo/audit.toml | backend/Cargo.lock | - | `grep -Eq '^\[advisories\]' backend/.cargo/audit.toml && grep -q '"RUSTSEC-2026-0459"' backend/.cargo/audit.toml && grep -q '"RUSTSEC-2023-0071"' backend/.cargo/audit.toml && grep -q 'libsqlite3-sys' backend/.cargo/audit.toml && grep -q 'rsa' backend/.cargo/audit.toml` |
 | D01 | skeleton | Add migration 0002 for the YNAB link, payee-name and sync-state tables | R-001, R-002, R-004 | database/migrations/0002_ynab_sync.sql, database/tests/ynab_sync_test.sql | database/migrations/0001_init.sql | - | `sandbox/test-db.sh` |
 | Y05 | skeleton | Add the ynab module with the transaction, subtransaction, plan list and error body wire types | R-017, R-018, R-019 | backend/src/ynab/mod.rs, backend/src/ynab/wire.rs, backend/src/lib.rs | backend/Cargo.toml | docs/reference/digest/cards/transaction-schemas.md, docs/reference/digest/cards/subtransactions.md, docs/reference/digest/cards/plans.md, docs/reference/digest/cards/errors-rate-limits.md | `cd backend && cargo test --locked --lib ynab::wire` |
 | Y06 | skeleton | Add the account, payee, category group, category, month and currency format wire types | R-018 | backend/src/ynab/wire.rs | backend/Cargo.toml | docs/reference/digest/cards/accounts.md, docs/reference/digest/cards/payees.md, docs/reference/digest/cards/category-groups.md, docs/reference/digest/cards/categories.md, docs/reference/digest/cards/months-money-movements.md, docs/reference/digest/cards/data-formats.md | `cd backend && cargo test --locked --lib ynab::wire` |
@@ -93,14 +94,14 @@
 
 Wave | Chains that can run together
 --- | ---
-1 | guardrails (7)
+1 | guardrails (8)
 2 | skeleton (12)
 3 | schema (2), client (2), map-transactions (4), map-categories (2), map-months (1), budget-pure (3), sync-panel (2)
 4 | apply-transactions (4), apply-categories (2), apply-months (1), sync-control (3), budget-api (5), budget-store (3)
 5 | sync-api (3), budget-ui (6)
 
-17 chains, 62 steps. Widest wave: 7 chains. Longest chain: 12 steps.
-Critical path: 31 of 62 steps.
+17 chains, 63 steps. Widest wave: 7 chains. Longest chain: 12 steps.
+Critical path: 32 of 63 steps.
 
 ## Open questions
 

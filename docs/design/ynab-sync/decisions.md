@@ -127,3 +127,15 @@ Answer: **Push trigger, manual t3.**
 - Job `t3` runs `cargo test --release --locked -- --ignored` in `backend/` when dispatched manually (`workflow_dispatch`) from `budget-v2`; it checks out the dispatched ref.
 - The nightly `schedule` stays on `main`, unchanged.
 - Recorded in `guardrails.md` G-24, G-25 and `plan.md` Z07.
+
+## Addendum 2026-12-23: cargo audit allow-list
+
+Question: CI job `t2` fails at `cargo audit` in `backend/` on RUSTSEC-2026-0459 (libsqlite3-sys 0.30.1) and RUSTSEC-2023-0071 (rsa 0.9.10, Marvin timing attack). Both crates are in `backend/Cargo.lock` only as the optional sqlx 0.8 drivers `sqlx-sqlite` and `sqlx-mysql`. `backend/Cargo.toml` enables sqlx with `default-features = false` and only the `postgres` driver; `cargo tree --target all -e all -i <crate>` prints nothing for either crate. `budget-v2` had both advisories before this design. How does CI pass?
+
+Answer: **Ignore list, with reasons.**
+
+- `backend/.cargo/audit.toml` lists the two IDs under `[advisories] ignore`. `cargo audit` reads it from `backend/`, so CI jobs `t2` and `t3` do not change.
+- Each ID has a comment: the crate is in the lock file only and is not compiled.
+- An entry is removed when `backend/Cargo.lock` no longer holds the driver that pulls the crate in.
+- No dependency is upgraded. The chrono "unmaintained" warning (RUSTSEC-2026-0543) does not fail the job and is not listed.
+- Recorded in `guardrails.md` G-26 and `plan.md` Z08.
