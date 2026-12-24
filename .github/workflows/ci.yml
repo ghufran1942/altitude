@@ -91,6 +91,15 @@ jobs:
           # Measured 83.02% lines on budget-v2 c0ad8e7. Raise it with a new measurement (cargo llvm-cov --locked --summary-only).
           COVERAGE_FLOOR: '80'
         run: cargo llvm-cov --locked --fail-under-lines "$COVERAGE_FLOOR"
+      - uses: taiki-e/install-action@cargo-mutants
+      - name: Mutation testing of changed backend files (G-22)
+        working-directory: backend
+        run: |
+          git fetch --no-tags origin budget-v2:refs/remotes/origin/budget-v2 || true
+          git diff --relative=backend origin/budget-v2...HEAD -- . > "$RUNNER_TEMP/backend.diff"
+          # A missed mutant fails the job. An empty diff has no mutants to test.
+          # --in-place: a copy of backend/ alone does not build, the crate reads ../database. It edits the checkout, so keep this step last.
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/backend.diff" --no-shuffle -- --locked
 
   steps:
     if: github.event_name != 'schedule' && startsWith(github.ref_name, 'integration/')
