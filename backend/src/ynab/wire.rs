@@ -151,6 +151,38 @@ pub struct CurrencyFormat {
     pub display_symbol: bool,
 }
 
+/// The `data` object of a plan export response (S3-I85).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PlanExport {
+    pub plan: PlanDetail,
+    pub server_knowledge: i64,
+}
+
+/// A plan with its contents (S3-I86 to S3-I94). Every array is optional and absent is empty
+/// (R-017, K18). `accounts` is declared twice in S3 and parsed once (K18).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PlanDetail {
+    pub id: String,
+    pub name: String,
+    /// Nullable (S3-I83).
+    #[serde(default)]
+    pub currency_format: Option<CurrencyFormat>,
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    #[serde(default)]
+    pub payees: Vec<Payee>,
+    #[serde(default)]
+    pub category_groups: Vec<CategoryGroup>,
+    #[serde(default)]
+    pub categories: Vec<Category>,
+    #[serde(default)]
+    pub months: Vec<Month>,
+    #[serde(default)]
+    pub transactions: Vec<Transaction>,
+    #[serde(default)]
+    pub subtransactions: Vec<SubTransaction>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +570,101 @@ mod tests_y06 {
             err.to_string().contains("missing field `iso_code`"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_y07 {
+    use super::*;
+
+    const UUID_A: &str = "11111111-1111-4111-8111-111111111111";
+
+    // R-017, S3-I87 to S3-I94, K18: a plan with only id and name has every array empty.
+    #[test]
+    fn plan_with_only_id_and_name_has_every_array_empty() {
+        let json =
+            format!(r#"{{"plan":{{"id":"{UUID_A}","name":"Household"}},"server_knowledge":7}}"#);
+        let export: PlanExport = serde_json::from_str(&json).unwrap();
+        assert_eq!(export.server_knowledge, 7);
+        let plan = export.plan;
+        assert_eq!(plan.id, UUID_A);
+        assert_eq!(plan.name, "Household");
+        assert_eq!(plan.currency_format, None);
+        assert!(plan.accounts.is_empty());
+        assert!(plan.payees.is_empty());
+        assert!(plan.category_groups.is_empty());
+        assert!(plan.categories.is_empty());
+        assert!(plan.months.is_empty());
+        assert!(plan.transactions.is_empty());
+        assert!(plan.subtransactions.is_empty());
+    }
+
+    // R-017, S3-I83: a null currency format is None.
+    #[test]
+    fn currency_format_null_gives_none_on_plan() {
+        let json = format!(
+            r#"{{"plan":{{"id":"{UUID_A}","name":"H","currency_format":null}},"server_knowledge":1}}"#
+        );
+        let export: PlanExport = serde_json::from_str(&json).unwrap();
+        assert_eq!(export.plan.currency_format, None);
+    }
+
+    // R-017, S3-I86, S3-I94: the export's own subtransaction array is read, and keys that the
+    // wire types do not name (S3-I79, S2-I60) are ignored.
+    #[test]
+    fn plan_keeps_its_subtransactions_and_ignores_other_keys() {
+        let json = format!(
+            r#"{{"plan":{{"id":"{UUID_A}","name":"H","last_modified_on":null,
+            "transactions":[{{"id":"t1","date":"2026-02-10","amount":1,"cleared":"cleared",
+            "approved":true,"account_id":"a1","flag_color":"red","deleted":false}}],
+            "subtransactions":[{{"id":"s1","transaction_id":"t1","amount":1,"payee_name":"N",
+            "deleted":false}}]}},"server_knowledge":1}}"#
+        );
+        let plan = serde_json::from_str::<PlanExport>(&json).unwrap().plan;
+        assert_eq!(plan.transactions.len(), 1);
+        assert_eq!(plan.subtransactions.len(), 1);
+        assert_eq!(plan.subtransactions[0].id, "s1");
+    }
+
+    // R-017: a plan without a name is refused.
+    #[test]
+    fn plan_without_name_is_rejected() {
+        let json = format!(r#"{{"plan":{{"id":"{UUID_A}"}},"server_knowledge":1}}"#);
+        let err = serde_json::from_str::<PlanExport>(&json).unwrap_err();
+        assert!(err.to_string().contains("missing field `name`"), "{err}");
+    }
+
+    // S3-I85: the server knowledge is required.
+    #[test]
+    fn export_without_server_knowledge_is_rejected() {
+        let json = format!(r#"{{"plan":{{"id":"{UUID_A}","name":"H"}}}}"#);
+        let err = serde_json::from_str::<PlanExport>(&json).unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `server_knowledge`"),
+            "{err}"
+        );
+    }
+
+    // R-017, S3-I85: the plan_small fixture parses with its data in each array.
+    #[test]
+    fn plan_small_fixture_parses_into_plan_export() {
+        let body = include_str!("../../tests/fixtures/ynab/plan_small.json");
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        let export: PlanExport = serde_json::from_value(value["data"].clone()).unwrap();
+        assert_eq!(export.server_knowledge, 42);
+        let plan = export.plan;
+        assert_eq!(plan.id, UUID_A);
+        assert_eq!(plan.name, "Household");
+        assert_eq!(plan.currency_format.unwrap().iso_code, "USD");
+        assert_eq!(plan.accounts.len(), 1);
+        assert_eq!(plan.accounts[0].balance, 123930);
+        assert_eq!(plan.payees.len(), 1);
+        assert_eq!(plan.category_groups.len(), 1);
+        assert_eq!(plan.categories.len(), 1);
+        assert_eq!(plan.months.len(), 1);
+        assert_eq!(plan.transactions.len(), 1);
+        assert_eq!(plan.transactions[0].memo, None);
+        assert_eq!(plan.transactions[0].amount, -220);
+        assert!(plan.subtransactions.is_empty());
     }
 }
