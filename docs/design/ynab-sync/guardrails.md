@@ -1,0 +1,44 @@
+# ynab-sync: guardrails
+
+Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landing (`CHECK_T1`, `T1_BUDGET` 600 s); T2 integration commit in CI (`.github/workflows/ci.yml` jobs `t1`, `t2`, `steps`), gates landing; T3 scheduled CI job `t3`, reports only.
+
+| ID | Invariant | Tier | Mechanism | Exists |
+| --- | --- | --- | --- | --- |
+| G-01 | ST-20: Rust code is formatted by `rustfmt` | T0 | `cargo fmt --check` in `CHECK_T0` and `CHECK_T1` | yes |
+| G-02 | ST-21: Clippy default lints are errors | T0 | `cargo clippy --all-targets --locked -- -D warnings` in `CHECK_T0` and `CHECK_T1` | yes |
+| G-03 | ST-13: no `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!` outside tests | T0 | `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented))]` in `backend/src/lib.rs` and `backend/src/main.rs`, run by the Clippy command of G-02 | no |
+| G-04 | ST-08: no floating-point arithmetic in the backend | T0 | `#![cfg_attr(not(test), deny(clippy::float_arithmetic))]` in `backend/src/lib.rs` and `backend/src/main.rs`, run by G-02 | no |
+| G-05 | ST-11, ST-12: backend pure modules have no I/O, clock, environment, randomness, globals or interior mutability | T0 | `backend/tests/arch.rs` (`cargo test --test arch`), scans the pure list of `standards.md` | no |
+| G-06 | ST-09: YNAB wire types read no `_currency` or `_formatted` field and no float | T0 | `backend/tests/arch.rs` | no |
+| G-07 | ST-26: `apply*.rs` neither holds a pool nor opens or commits a transaction | T0 | `backend/tests/arch.rs` | no |
+| G-08 | ST-02: the YNAB base URL is in one `backend/src` file and in no backend test | T0 | `backend/tests/arch.rs` | no |
+| G-09 | ST-11, ST-12: frontend pure modules have no I/O, clock, randomness, non-relative imports or top-level mutable bindings | T0 | `frontend/src/lib/budget/arch.test.js` (Vitest, `npm test`) | no |
+| G-10 | ST-37: `localBudgetStore.js` exports every `budgetStore.js` export, plus only `seedSampleBudget` and `clearLocalBudget` | T0 | `frontend/src/lib/budget/arch.test.js` | no |
+| G-11 | Tests of the units affected by a step pass; the frontend builds; schema tests pass | T0 | `CHECK_T0` (`npm test`, `npm run build`, `cargo test`, `sandbox/test-db.sh`) | yes |
+| G-12 | NFR R-093: a sync run sends 1 YNAB request, 2 with plan selection | T1 | `cargo test --locked` in `CHECK_T1` (test written by the step that has R-093) | yes |
+| G-13 | NFR R-026, R-027 (T1 part): 128 MiB body limit, 60 s timeout from the environment | T1 | `cargo test --locked` in `CHECK_T1` | yes |
+| G-14 | Full check: format, lint, all tests, builds of the three images, smoke and failover tests | T1 | `CHECK_T1` through `/devteam:check` and CI job `t1` | yes |
+| G-15 | CLAUDE.md: every commit passes the check, so it can be reverted alone | T2 | CI job `steps` runs `CHECK_T0` at every step commit of `integration/**`; `STEP_CHECK=1` | yes |
+| G-16 | CLAUDE.md: one step, one commit, inside the step's Files | T0 | `step.sh` and `guard-files.sh` of the devteam plugin at each step commit | yes |
+| G-17 | CLAUDE.md: never skip or weaken a test; keep observable behaviour of public interfaces; no abstraction with one caller; measure before optimizing; formulas and constants cited by digest item | T1 | Chain review against `REVIEW.md` "Always" rules before landing | yes |
+| G-18 | ST-03 support: no secret is committed (`YNAB_TOKEN` stays in `deploy/.env`) | T2 | gitleaks in CI job `t2` | yes |
+| G-19 | Dependency audit | T2 | `npm audit --audit-level=high --omit=dev` and `cargo audit` in CI job `t2` | yes |
+| G-20 | ST-40: every backend dependency has an allowed licence | T2 | `cargo deny check licenses` with `backend/deny.toml`, new step in CI job `t2` | no |
+| G-21 | Coverage floor for the backend | T2 | `cargo llvm-cov --locked --fail-under-lines <floor>` in CI job `t2` after `sandbox/run.sh`; floor = line coverage of `budget-v2` measured when the step runs, rounded down to a multiple of 5 | no |
+| G-22 | Mutation testing of changed backend files | T2 | `cargo mutants --in-diff <diff of the integration branch against budget-v2>` in CI job `t2` after `sandbox/run.sh`; a missed mutant fails the job | no |
+| G-23 | NFR R-027 (T3 part), R-097, R-098: timeout behaviour, scheduler period, 10 000-transaction run in at most 60 s | T3 | CI job `t3` runs `sandbox/run.sh` and `cargo test --release --locked -- --ignored` in `backend/` | no |
+| G-24 | T3 tests the code of the pipeline's default branch | T3 | CI job `t3` checks out `budget-v2` (`actions/checkout` with `ref: budget-v2`); the repository default branch `main` has the v1 code | no |
+
+## Guardrail steps
+
+Rows with `Exists: no` become chain `guardrails` in `plan.md`:
+
+| Step | Rows |
+| --- | --- |
+| Z01 | G-03, G-04 |
+| Z02 | G-05, G-06, G-07, G-08 |
+| Z03 | G-09, G-10 |
+| Z04 | G-20 |
+| Z05 | G-21 |
+| Z06 | G-22 |
+| Z07 | G-23, G-24 |
