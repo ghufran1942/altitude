@@ -1,0 +1,117 @@
+# ynab-sync: decisions
+
+Goal: Pull accounts, categories, transactions and monthly budgets from YNAB into Altitude.
+
+Base branch: `budget-v2` (`DEFAULT_BRANCH` in `.devteam/config`).
+
+Answers were given by the user on 2026-12-23. Item IDs refer to `docs/reference/digest/`.
+
+## Questions and answers
+
+### Q1. Token and where the sync runs
+
+Answer: **The backend syncs with one Personal Access Token from a server environment variable, for one configured Altitude user.**
+
+- The token comes from a new environment variable (`YNAB_TOKEN`). It is not stored in the database, and there is no token UI.
+- Only one Altitude user can sync. A second environment variable names that user (assumption A1).
+- This is a correct use of a PAT, because the token owner runs the server (S1-X01, S1-X02, S1-R49).
+- `reqwest` moves from dev-dependencies to dependencies.
+
+### Q2. One-time import or repeatable sync
+
+Answer: **A repeatable sync. The user can start it with a manual "Sync now", and the backend also runs it on a schedule.**
+
+- The sync is incremental. It sends `last_knowledge_of_server` and stores the returned `server_knowledge` (S1-I38, S1-R16).
+- YNAB is the source of truth for every row it created. A YNAB change overwrites the linked Altitude row, and a YNAB deletion deletes it. Rows created only in Altitude are never changed.
+- The scheduled sync must run on one instance only. Deploy has a primary and a standby (`deploy/ha-test.sh`). Each run counts against 200 requests per hour per token (S1-C18).
+
+### Q3. First sync when Altitude already has data
+
+Answer: **Replace.** The first sync deletes the user's accounts, envelopes, transactions and allocations, then imports from YNAB.
+
+- This loses data, so it needs an explicit confirmation step. A scheduled run must never do the first sync (assumption A3).
+
+### Q4. Transfers
+
+Answer: **One Altitude row for each YNAB transfer pair.** The row goes on the outflow side with the negative amount, `kind='transfer'`, and `transfer_account_id` set to the receiving account.
+
+- `budget_account_totals` and `balanceDelta` stay correct with no schema change.
+- A YNAB transfer to a tracking account that carries a category keeps its `envelope_id`. It does not count as spending, because `budget_monthly_totals` counts only `kind='normal'`.
+
+### Q5. Split transactions
+
+Answer: **Add split support to the schema, the API and the UI.**
+
+- A YNAB transaction with subtransactions (S2-D8, S2-I55) is stored as one split transaction in Altitude.
+- Envelope totals and balances must count each split part against its own envelope.
+- A subtransaction with `transfer_account_id` follows Q4.
+- This adds a migration and a frontend chain. CSV import and manual entry must keep working on transactions that are not split.
+
+### Q6. Categories and category groups
+
+Answer: **Add category groups:** a new table, an API, and a BudgetView grouped by category group, plus the credit card payment mapping.
+
+- Each YNAB category group becomes an Altitude category group. Each YNAB category becomes an envelope in its group. Sort order follows YNAB.
+- A credit card payment category becomes a `kind='payment'` envelope linked to its card account through `linked_account_id`.
+- Existing envelopes that have no group must still work (assumption A9).
+
+### Q7. Monthly budgets
+
+Answer: **Write the budgeted amounts to `allocations`, add an API, and show them in the UI.**
+
+- The source is the per-month category `budgeted` amount from `months[].categories[]` in the plan export (S2-I12, S2-D6). It is stored in `allocations` (month `YYYY-MM`, envelope, cents).
+- Add `GET /api/allocations?month=YYYY-MM`.
+- BudgetView uses the allocation as the reference for each envelope bar when one exists. Otherwise it keeps the 3-month `baselineFor` average.
+
+### Q8. Transaction fields missing from the digest (K13)
+
+Answer: **A human adds the YNAB OpenAPI specification (or a full plan-export response) to `docs/reference/`, and the digest is rebuilt before stage 4.**
+
+- Requirements cite an item ID for every YNAB field they use.
+- Stage 2 (standards) and stage 3 (architecture) can go on before then. Stage 4 (requirements) waits for the new digest.
+- **Open:** the spec file is not yet in `docs/reference/`.
+
+## Assumptions
+
+The architect proposed these, adjusted to the answers above. Each one stands unless a human changes it.
+
+- A1. Sync user: a second environment variable names the one Altitude user who syncs (for example `YNAB_USER_EMAIL`). If either variable is missing, the YNAB routes and the scheduler are off. The routes then answer 404 or "not configured". The token is never logged and never returned by the API.
+- A2. Scope is pull only, from YNAB to Altitude. No YNAB write endpoint is used. The transactions-write card, K12 and K15 are out of scope.
+- A3. Replace confirmation: the first sync runs only from a user action that confirms the deletion. The scheduler runs only after a first sync has finished and `server_knowledge` is stored.
+- A4. Scheduler: one interval (default 30 minutes; set by environment variable). A PostgreSQL advisory lock allows one sync per user at a time, across the primary and the standby. A manual sync and a scheduled sync never run at once.
+- A5. Plan selection: the plan id comes from an environment variable or is chosen once from `GET /plans` (S2-I7). The design picks one, and it is recorded as a D-n. `default` and `last-used` (S2-R28) are not used.
+- A6. Paths: only `/plans/{plan_id}` (S1-I73). This settles K6 and K7: "budget" and "plan" are one concept.
+- A7. Fetch: each sync makes one `GET /plans/{plan_id}` full export (S2-I11), with `last_knowledge_of_server` after the first sync (S2-I14). One request returns accounts, category groups, categories, months and transactions. It has no `since_date` default of one year (S1-C22, K11). K9, K10 and K11 do not apply.
+- A8. Atomic apply: one sync is one database transaction. The sync saves `server_knowledge` only after that transaction commits.
+- A9. Envelopes without a group: rows created before this goal, or by hand, have no group. The UI shows them under a default heading.
+- A10. Errors: any response other than 2xx stops the sync. The report gives the HTTP status, plus `error.id` and `error.name` when the body parses as JSON (K2). 429 and 403.4 both report "YNAB limit reached; try later", with no automatic retry (S1-X15, K4). 401 reports "token invalid or revoked" (S1-I23). 503 reports "retry later" (S1-C11). The scheduler logs the error and tries at its next interval.
+- A11. Amounts: Altitude uses USD cents only. cents = milliunits / 10 (S1-F02, S1-C12, S1-C13). YNAB and Altitude use the same sign: negative is an outflow. The sync refuses a plan with `currency_format.decimal_digits` > 2 and names the `iso_code` in the error (S2-I9). A milliunit value that is not a multiple of 10 is rounded half away from zero, and the sync reports how many it rounded. This settles K8 for this goal.
+- A12. Dates: YNAB `date` (S1-I36, S1-C17) is stored unchanged in `transactions.date`. YNAB month `YYYY-MM-01` becomes allocation month `YYYY-MM`.
+- A13. Accounts: `name` maps to `name`. The `type` values checking, savings and cash map to the same `kind`. creditCard, lineOfCredit, otherLiability and every loan type map to `credit`. otherAsset maps to `savings`. An unknown type maps to `checking`, and the sync reports it. `on_budget` maps to `on_budget`, and `closed` maps to `archived` (S2-I18). `accounts.kind` does not change.
+- A14. Starting balance: a YNAB transaction with the payee "Starting Balance" (S1-X24, S2-X8) becomes `kind='starting'`.
+- A15. Transaction fields: `payee_name` maps to `payee` and `memo` to `note`. `cleared` "cleared" or "reconciled" maps to `cleared=true`, and "uncleared" to `cleared=false`. Flags are dropped. Unapproved transactions are included. YNAB leaves out pending transactions (S2-R16).
+- A16. Internal categories: a category with `internal=true` (S1-I68), such as "Ready to Assign", gets no envelope. Its transactions have `envelope_id` null, so `isIncome` counts a positive amount as income. A hidden category becomes an envelope with `archived=true`.
+- A17. Monthly budgets: the sync imports only `budgeted`. It does not store `activity`, `balance`, `to_be_budgeted` or `age_of_money`.
+- A18. ID links: a new table keyed by (user_id, YNAB entity kind, YNAB id) links YNAB ids to Altitude rows. Altitude rows keep their own ids. Stage 3 picks the exact form and records it as a D-n.
+- A19. Deletions: a delta entity with `deleted=true` deletes the linked Altitude transaction, split part or allocation. A deleted account, category or category group archives the linked row instead.
+- A20. Balance check: after each sync, the sync compares each synced account's Altitude balance (`budget_account_totals`) with the YNAB `balance` / 10. It reports any difference and does not raise an error.
+- A21. Offline mode (`localBudgetStore.js`): YNAB sync is not available. Split transactions and category groups must still work there, or be read-only. Stage 3 decides.
+- A22. Terms: the UI shows the S1-R25 disclaimer where the sync is offered. No Altitude name contains "YNAB" (S1-X22). No data goes to third parties (S1-X16).
+- A23. Tests: T1 has no network access. Tests run the YNAB client against a local fake HTTP server in `backend/tests/`, and no test calls api.ynab.com.
+- A24. Out of scope: payees as entities, payee locations, scheduled transactions, money movements (K14), category goals (K1, K16), OAuth (K3), changelog ordering (K5).
+
+## Conflicts disposition
+
+| K | Disposition |
+| --- | --- |
+| K1 | n/a (goals out of scope) |
+| K2 | A10 (lenient error parse) |
+| K3 | n/a (no OAuth) |
+| K4 | A10 |
+| K5 | n/a |
+| K6, K7 | A6 |
+| K8 | A11 |
+| K9, K10, K11 | n/a (A7) |
+| K12 | n/a (pull only) |
+| K13 | Q8, open until the spec is digested |
+| K14, K15, K16 | n/a |
