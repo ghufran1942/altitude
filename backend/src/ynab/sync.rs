@@ -2,10 +2,14 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Serialize, Serializer};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::ynab::apply::ApplyStats;
-use crate::ynab::client::YnabError;
+use crate::config::YnabConfig;
+use crate::ynab::apply::{self, ApplyStats};
+use crate::ynab::client::{YnabClient, YnabError};
+use crate::ynab::map::map_plan;
 use crate::ynab::model::{MapError, SyncMode};
 
 /// A failed sync run. The texts of `Busy`, `PlanChanged`, `Standby` and
@@ -74,6 +78,98 @@ pub struct LastRun {
     pub status: String,
     pub error: Option<String>,
     pub report: Option<SyncReport>,
+}
+
+/// Runs one sync of `user` in one database transaction: fetch the plan export, replace the
+/// user's budget data, apply the export and store plan, knowledge and the ok outcome
+/// (R-082, R-092, R-148). A failed run rolls back and returns the error.
+pub async fn run_sync(
+    pool: &PgPool,
+    cfg: &YnabConfig,
+    user: Uuid,
+    mode: SyncMode,
+) -> Result<SyncReport, SyncError> {
+    let started_at = Utc::now();
+    let plan_id = match (&cfg.plan_id, mode) {
+        (Some(id), SyncMode::Replace) => id.clone(),
+        // Plan selection without YNAB_PLAN_ID is step S11 (R-088).
+        (None, SyncMode::Replace) => return Err(SyncError::NotConfigured),
+        // Delta runs send the stored knowledge; step S18 (R-083, R-084).
+        (_, SyncMode::Delta) => return Err(SyncError::FirstSyncRequired),
+    };
+    let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
+    let export = client
+        .get_plan(&plan_id, None)
+        .await
+        .map_err(SyncError::Ynab)?;
+
+    let mut tx = pool.begin().await.map_err(SyncError::Db)?;
+    apply::replace_all(&mut tx, user)
+        .await
+        .map_err(SyncError::Db)?;
+    let known = apply::load_known(&mut tx, user)
+        .await
+        .map_err(SyncError::Db)?;
+    let changes = map_plan(&export, &known, mode).map_err(SyncError::Map)?;
+    let stats = apply::apply(&mut tx, user, &changes)
+        .await
+        .map_err(SyncError::Db)?;
+    let report = SyncReport {
+        mode,
+        plan_id: changes.plan_id.clone(),
+        plan_name: changes.plan_name.clone(),
+        server_knowledge: changes.server_knowledge,
+        stats,
+        rounded_amounts: changes.rounded(),
+        balance_differences: Vec::new(),
+    };
+    let finished_at = Utc::now();
+    store_ok(&mut tx, user, &report, started_at, finished_at)
+        .await
+        .map_err(SyncError::Db)?;
+    tx.commit().await.map_err(SyncError::Db)?;
+
+    tracing::info!(
+        mode = ?report.mode,
+        accounts = ?report.stats.accounts,
+        categories = ?report.stats.categories,
+        months = ?report.stats.months,
+        transactions = ?report.stats.transactions,
+        rounded_amounts = report.rounded_amounts,
+        duration_ms = (finished_at - started_at).num_milliseconds(),
+        "ynab sync finished"
+    );
+    Ok(report)
+}
+
+/// Stores plan, knowledge and the ok outcome of a run in `ynab_sync_state` (R-092, D-4).
+async fn store_ok(
+    conn: &mut PgConnection,
+    user: Uuid,
+    report: &SyncReport,
+    started_at: DateTime<Utc>,
+    finished_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into ynab_sync_state (user_id, plan_id, plan_name, server_knowledge, \
+           last_started_at, last_finished_at, last_status, last_error, last_report, updated_at) \
+         values ($1, $2, $3, $4, $5, $6, 'ok', null, $7, now()) \
+         on conflict (user_id) do update set plan_id = excluded.plan_id, \
+           plan_name = excluded.plan_name, server_knowledge = excluded.server_knowledge, \
+           last_started_at = excluded.last_started_at, \
+           last_finished_at = excluded.last_finished_at, last_status = 'ok', \
+           last_error = null, last_report = excluded.last_report, updated_at = now()",
+    )
+    .bind(user)
+    .bind(&report.plan_id)
+    .bind(&report.plan_name)
+    .bind(report.server_knowledge)
+    .bind(started_at)
+    .bind(finished_at)
+    .bind(Json(report))
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Writes the mode as `"replace"` or `"delta"`.
