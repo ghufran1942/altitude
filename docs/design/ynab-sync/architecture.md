@@ -16,12 +16,12 @@ The backend pulls one YNAB plan with one Personal Access Token from the environm
 | S2-I11, S2-I12, S3-I7, S3-D17, S3-I85, S3-I86 to S3-I94 | One `GET /plans/{plan_id}` export per run (A7, D-7); arrays not required |
 | S1-I37, S1-I38, S1-R16, S2-R4, S2-I13, S3-I6, S3-R8 | Delta requests with `last_knowledge_of_server` and stored `server_knowledge` |
 | S1-I19, S1-R19, S2-I3 | `data` wrapper; null fields |
-| S1-I21, S1-I22 to S1-I34, S3-I56 to S3-I60, S1-C11, S1-C18, S1-R21, S1-X15 | Error parsing and texts (A10, D-11); no retry; request budget |
+| S1-I21, S1-I22 to S1-I34, S3-I56 to S3-I60, S1-C11, S1-C18, S1-R21, S1-X15 | Error parsing and texts (A10, D-11); `ErrorResponse` and `ErrorDetail` wire types (D-38); no retry; request budget |
 | S1-D12, S1-F02, S1-C12, S1-C13, S2-C3, S3-I67, S3-I69, S3-I66, S3-R22 | Milliunits to cents, currency check (A11, D-30) |
 | S1-I36, S1-C17, S3-I247 | Dates stored as given |
 | S3-I103 to S3-I113, S3-I121, S3-R25, S3-I136 | Account fields and type mapping (A13) |
 | S3-I141 to S3-I146, S3-R27, S3-I147 to S3-I153, S3-I156, S3-I174, S3-R34, S1-I68 | Category groups and categories; hidden, internal, deleted (A16, A19, D-16) |
-| S3-I92, S3-I378, S3-I379, S3-I386, S3-R76, S3-I396, S3-I397, S3-R77, S3-D21 | Month categories `budgeted` to allocations (Q7, D-20) |
+| S3-I92, S3-I378, S3-I379, S3-I386, S3-R76, S3-I396, S3-I397, S3-R77, S3-D21 | Month categories `budgeted` to allocations (Q7, D-20); `Month.categories` default (D-38) |
 | S3-I93, S3-I245 to S3-I258, S3-I265, S3-R54, S3-I402, S3-D36, S3-D37, S2-R16 | Transaction fields, transfers, deletion (A15, Q4, D-12) |
 | S3-I94, S3-I311 to S3-I322, S3-R70, S2-D8, S3-D14, S2-X18, S3-D41, S3-D42 | Subtransactions to split parts (Q5, D-13, D-14) |
 | S3-I88, S3-I195, S3-I196, S3-I197, S3-I199, S2-X8, S1-X24 | Payee names and the "Starting Balance" payee (D-3, D-26) |
@@ -187,11 +187,48 @@ pub struct Config { /* existing fields */ pub ynab: Option<YnabConfig> } // for_
 // error.rs (R)
 ApiError::Upstream(String)                  // 502, body {"error": text}
 
-// ynab/wire.rs (Y, pure): serde types for PlanExport { plan: PlanDetail, server_knowledge: i64 },
-//   PlanDetail { id, name, currency_format: Option<CurrencyFormat>, accounts, payees, category_groups,
-//   categories, months, transactions, subtransactions } (arrays #[serde(default)]), Account, Payee,
-//   CategoryGroup, Category, Month, Transaction, SubTransaction, PlanSummary, ErrorDetail.
-//   Account.type and Transaction.cleared are String. Ids are String. date is NaiveDate.
+// ynab/wire.rs (Y, pure). serde `Deserialize` types; each derives Debug, Clone, PartialEq.
+//   Field names are the S3 property names; the JSON key `type` is the field `r#type` (A29).
+//   `Option<_>` fields carry #[serde(default)]; every other field is required (ST-07, A30).
+//   Fields not listed are not modelled (A31): Payee.categorization, Payee.default_category_id,
+//   every *_formatted and *_currency field (ST-09), goal, note and debt fields.
+pub struct PlanExport    { pub plan: PlanDetail, pub server_knowledge: i64 }   // the inner `data` object
+pub struct PlanDetail    { pub id: String, pub name: String, pub currency_format: Option<CurrencyFormat>,
+                           pub accounts: Vec<Account>, pub payees: Vec<Payee>,
+                           pub category_groups: Vec<CategoryGroup>, pub categories: Vec<Category>,
+                           pub months: Vec<Month>, pub transactions: Vec<Transaction>,
+                           pub subtransactions: Vec<SubTransaction> }           // arrays #[serde(default)] (K18)
+pub struct CurrencyFormat { pub iso_code: String, pub example_format: String, pub decimal_digits: i32,
+                           pub decimal_separator: String, pub symbol_first: bool, pub group_separator: String,
+                           pub currency_symbol: String, pub display_symbol: bool }
+pub struct Account       { pub id: String, pub name: String, pub r#type: String, pub on_budget: bool,
+                           pub closed: bool, pub balance: i64, pub cleared_balance: i64,
+                           pub uncleared_balance: i64, pub transfer_payee_id: Option<String>, pub deleted: bool }
+                           // cleared_balance and uncleared_balance are parsed and not read (A31)
+pub struct Payee         { pub id: String, pub name: String, pub transfer_account_id: Option<String>,
+                           pub deleted: bool, pub hidden: bool }
+pub struct CategoryGroup { pub id: String, pub name: String, pub hidden: bool, pub internal: bool, pub deleted: bool }
+pub struct Category      { pub id: String, pub category_group_id: String, pub name: String, pub hidden: bool,
+                           pub internal: bool, pub budgeted: i64, pub activity: i64, pub balance: i64,
+                           pub deleted: bool }                                  // plan and month categories
+pub struct Month         { pub month: NaiveDate, pub income: i64, pub budgeted: i64, pub activity: i64,
+                           pub to_be_budgeted: i64, pub age_of_money: Option<i32>, pub deleted: bool,
+                           pub categories: Vec<Category> }                      // categories #[serde(default)] (A30)
+pub struct Transaction   { pub id: String, pub date: NaiveDate, pub amount: i64, pub memo: Option<String>,
+                           pub cleared: String, pub approved: bool, pub account_id: String,
+                           pub payee_id: Option<String>, pub category_id: Option<String>,
+                           pub transfer_account_id: Option<String>, pub transfer_transaction_id: Option<String>,
+                           pub deleted: bool }
+pub struct SubTransaction { pub id: String, pub transaction_id: String, pub amount: i64, pub memo: Option<String>,
+                           pub payee_id: Option<String>, pub category_id: Option<String>,
+                           pub transfer_account_id: Option<String>, pub transfer_transaction_id: Option<String>,
+                           pub deleted: bool }
+pub struct PlanSummary   { pub id: String, pub name: String }
+pub struct ErrorDetail   { pub id: String, pub name: String, pub detail: String }   // S3-I57 to S3-I60
+pub struct ErrorResponse { pub error: ErrorDetail }                             // S3-I56; added in Y03 (A32)
+//   A non-2xx body that does not parse as ErrorResponse gives the status only (D-11, K2).
+//   A body that does not match PlanExport or PlanSummary gives a serde error; the client maps it to
+//   YnabError::Parse (A33).
 
 // ynab/client.rs (Y)
 pub struct YnabClient;                                          // holds reqwest::Client, base_url, Secret
@@ -202,33 +239,86 @@ impl YnabClient {
 }
 pub enum YnabError { Http { status: u16, id: Option<String>, name: Option<String>, detail: Option<String> },
                      Timeout, Transport(String), TooLarge, Parse(String) }    // Display: D-11 texts
+//   Parse(String) holds the serde text; Display is `YNAB response not understood: <serde text>`.
+//   The serde text after the prefix is not part of the contract (A33).
 
 // ynab/money.rs (M, pure)
 pub fn cents_from_milliunits(m: i64) -> (i64, bool);           // (cents, rounded)
-pub fn check_currency(f: Option<&CurrencyFormat>, full: bool) -> Result<(), MapError>;
+pub fn check_currency(f: Option<&CurrencyFormat>, mode: SyncMode) -> Result<(), MapError>;
+//   decimal_digits > 2: CurrencyDigits in both modes; None: CurrencyUnknown in Replace, Ok in Delta (D-30).
+//   M01 committed `full: bool`; M10 changes it to `mode: SyncMode` (D-37).
 
 // ynab/model.rs (M, pure)
-pub struct Month(String);                                       // "YYYY-MM"; Month::from_ynab("YYYY-MM-01")
-pub enum LinkKind { Account, CategoryGroup, Category, Transaction, Subtransaction } // as_str() = DB value
-pub enum SyncMode { Replace, Delta }
+pub struct Month(String);                                       // "YYYY-MM"; field private
+impl Month {
+  pub fn from_ynab(value: &str) -> Result<Month, MapError>;     // "YYYY-MM-01", month 01..12, else BadMonth(value)
+  pub fn as_str(&self) -> &str;                                 // "YYYY-MM"; added in M09 (A35)
+}                                                               // derives Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord
+pub enum LinkKind { Account, CategoryGroup, Category, Transaction, Subtransaction }
+//   fn as_str(self) -> &'static str: "account", "category_group", "category", "transaction",
+//   "subtransaction" (the ynab_links.kind check values); derives Debug, Clone, Copy, PartialEq, Eq, Hash
+pub enum SyncMode { Replace, Delta }                            // derives Debug, Clone, Copy, PartialEq, Eq
 pub struct Known { pub payees: HashMap<String, String>,         // YNAB payee id -> name
                    pub subtransaction_ids: HashSet<String>,
-                   pub credit_accounts: HashMap<String, String> } // account name -> YNAB account id
+                   pub credit_accounts: HashMap<String, String> } // account name -> YNAB account id; Default
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MapError { CurrencyDigits { iso: String, digits: i32 }, CurrencyUnknown, BadMonth(String) }
+//   Display: "YNAB plan currency {iso} uses {digits} decimal digits; Altitude supports at most 2",
+//   "YNAB plan currency format is unknown", "YNAB month not understood: {0}"; numbers in plain decimal.
 
-// ynab/map_accounts.rs, map_categories.rs, map_months.rs, map_transactions.rs (M, pure)
-pub fn map_accounts(plan: &PlanDetail, full: bool) -> AccountChanges;
-pub fn map_categories(plan: &PlanDetail, known: &Known, full: bool) -> CategoryChanges;
+// ynab/map_accounts.rs (M, pure); record and *Changes types derive Debug, Clone, PartialEq
+pub enum AccountKind { Checking, Savings, Cash, Credit }        // Debug, Clone, Copy, PartialEq, Eq
+//   fn as_str(self) -> &'static str: "checking", "savings", "cash", "credit" (accounts.kind); added in M10 (A39)
+pub struct AccountRecord { pub ynab_id: String, pub name: String, pub kind: AccountKind, pub on_budget: bool,
+                           pub archived: bool, pub ynab_balance_cents: i64, pub sort_hint: Option<i32> }
+pub struct AccountChanges { pub records: Vec<AccountRecord>, pub unknown_types: Vec<String>, pub rounded: u32 } // Default
+pub fn map_accounts(plan: &PlanDetail, mode: SyncMode) -> AccountChanges;   // M10 replaces `full: bool` (D-37)
+
+// ynab/map_categories.rs (M, pure)
+pub enum EnvelopeKind { Normal, Payment }                       // as_str: "normal", "payment" (envelopes.kind)
+pub struct GroupRecord { pub ynab_id: String, pub name: String, pub archived: bool, pub sort_hint: Option<i32> }
+pub struct EnvelopeRecord { pub ynab_id: String, pub name: String, pub group_ynab_id: Option<String>,
+                            pub kind: EnvelopeKind, pub linked_account_ynab_id: Option<String>,
+                            pub archived: bool, pub sort_hint: Option<i32> }
+pub struct CategoryChanges { pub groups: Vec<GroupRecord>, pub envelopes: Vec<EnvelopeRecord>,
+                             pub skipped_internal: u32, pub rounded: u32 }  // Default; rounded stays 0 (no amount)
+pub fn map_categories(plan: &PlanDetail, known: &Known, mode: SyncMode) -> CategoryChanges;  // D-37
+
+// ynab/map_months.rs (M, pure)
+pub struct AllocationRecord { pub month: Month, pub category_ynab_id: String, pub amount_cents: i64 }
+pub struct AllocationDelete { pub month: Month, pub category_ynab_id: String }
+pub struct MonthChanges { pub upserts: Vec<AllocationRecord>, pub deletes: Vec<AllocationDelete>,
+                          pub deleted_months: Vec<Month>, pub rounded: u32 }  // Default
 pub fn map_months(plan: &PlanDetail) -> Result<MonthChanges, MapError>;
+//   Passes Month.month formatted as "YYYY-MM-DD" to Month::from_ynab (A34).
+
+// ynab/map_transactions.rs (M, pure)
+pub enum TxKind { Normal, Transfer, Starting }                  // as_str: "normal", "transfer", "starting" (transactions.kind)
+pub struct TransactionRecord { pub ynab_id: String, pub other_ynab_id: Option<String>,
+                               pub account_ynab_id: String, pub date: NaiveDate, pub amount_cents: i64,
+                               pub payee: Option<String>, pub payee_ynab_id: Option<String>,
+                               pub note: Option<String>, pub category_ynab_id: Option<String>,
+                               pub transfer_account_ynab_id: Option<String>, pub kind: TxKind, pub cleared: bool }
+pub struct SplitRecord { pub ynab_id: String, pub parent_ynab_id: String, pub amount_cents: i64,
+                         pub category_ynab_id: Option<String>, pub transfer_account_ynab_id: Option<String>,
+                         pub payee: Option<String>, pub payee_ynab_id: Option<String>,
+                         pub note: Option<String>, pub sort_hint: Option<i32> }   // Some(index) per R-058
+pub struct PayeeRecord { pub ynab_id: String, pub name: String }
+pub struct TransactionChanges { pub upserts: Vec<TransactionRecord>, pub deletes: Vec<String>,
+                                pub splits: Vec<SplitRecord>, pub split_deletes: Vec<String>,
+                                pub payees: Vec<PayeeRecord>, pub payee_deletes: Vec<String>,
+                                pub transfer_counterparts: u32, pub split_sum_mismatches: u32,
+                                pub rounded: u32 }               // Default
 pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges;
-//   Each *Changes has `pub rounded: u32` and records keyed by YNAB ids (AccountRecord, GroupRecord,
-//   EnvelopeRecord, AllocationRecord, TransactionRecord, SplitRecord, PayeeRecord); kinds are enums.
+//   Records keep export order. Ids in `deletes`, `split_deletes`, `payee_deletes` are YNAB ids.
+//   Kind enums give the DB value through as_str (ST-15); the apply files use it.
 
 // ynab/map.rs (M, pure)
 pub struct ChangeSet { pub plan_id: String, pub plan_name: String, pub server_knowledge: i64,
   pub accounts: AccountChanges, pub categories: CategoryChanges, pub months: MonthChanges,
-  pub transactions: TransactionChanges }
+  pub transactions: TransactionChanges }                        // Debug, Clone, PartialEq
 pub fn map_plan(export: &PlanExport, known: &Known, mode: SyncMode) -> Result<ChangeSet, MapError>;
+//   check_currency(format, mode) first (D-30), then accounts, categories, months, transactions; first error stops.
 impl ChangeSet { pub fn rounded(&self) -> u32 }
 
 // ynab/apply.rs and apply_*.rs (S); `conn` is the one transaction of the run (ST-26)
@@ -329,14 +419,19 @@ pub fn start(pool: PgPool, cfg: YnabConfig);                    // tokio interva
 | D-34 | Tests use a generic fake YNAB server (`backend/tests/fake_ynab/mod.rs`, Axum on `127.0.0.1:0`) that serves listed `(path and query, status, body)` answers and records each request path, query and `Authorization` header. | Mock trait in the client | No trait with one caller (ST-17); real HTTP is tested. |
 | D-35 | Account types: `checking`, `savings`, `cash` keep their name; `creditCard`, `lineOfCredit`, `otherLiability`, `mortgage`, `autoLoan`, `studentLoan`, `personalLoan`, `medicalDebt`, `otherDebt` map to `credit`; `otherAsset` to `savings`; any other value to `checking`, listed once in `accounts.unknown_types` (sorted). `closed` or `deleted` maps to `archived=true`. | Enum in the wire type | A13; an unknown type must not fail the parse (S3-I136 can grow). |
 | D-36 | Transaction fields: `memo` to `note`; `cleared` `cleared` or `reconciled` to `true`, any other value to `false`; `approved`, flags, `import_id`, `matched_transaction_id` and `debt_transaction_type` are not stored. | Store flags | A15. |
+| D-37 | `check_currency`, `map_accounts` and `map_categories` take `mode: SyncMode`; step M10 changes the `full: bool` signatures committed in M01 and M02. | Keep `full: bool` | ST-15; decisions.md A37. |
+| D-38 | Wire types: S3 property names, `r#type` for `type`, S3 required and nullable flags, `#[serde(default)]` on the `PlanDetail` arrays and on `Month.categories`; `ErrorResponse { error: ErrorDetail }` parses a non-2xx body. Fields with no reader stay unmodelled or parsed and unused. | Names chosen per step | decisions.md A29 to A32; testers and implementers use one set of names. |
+| D-39 | `Month` keeps a private `String`; `Month::as_str` (M09) is the only reader outside `model.rs`. `LinkKind`, `AccountKind`, `EnvelopeKind` and `TxKind` give their database value through `as_str`. | Public field; string literals in `apply*.rs` | ST-15; decisions.md A35, A39. |
+| D-40 | Mapping record and `*Changes` field names are those under Interfaces; sort hints are `Option<i32>` to match the `int` column `sort_order`. | Names chosen per step | decisions.md A36; G2. |
+| D-41 | Unit tests stay in the product files (`wire.rs`, `model.rs`, `money.rs`, `map*.rs`) under `#[cfg(test)]`. Only fixtures and files under `backend/tests/` are locked; the chain review checks that tester-written test functions in product files are unchanged by the implementer. | Unit tests in `backend/tests/` | Private items (`Month.0`, helpers) are testable only from inside the module; decisions.md A41. |
 
 ## Testing
 
 | Component | Level | Tests | Full check runs |
 | --- | --- | --- | --- |
 | D | SQL schema tests in one rolled-back transaction | `database/tests/*.sql` | `sandbox/test-db.sh` |
-| Y | Unit (`wire.rs` against fixture JSON); integration against the fake server | `cargo test --lib ynab::wire`, `cargo test --test ynab_client` | `cargo test --locked` |
-| M | Unit, table-driven, no I/O | `cargo test --lib ynab::` | `cargo test --locked` |
+| Y | Unit (`wire.rs` against fixture JSON, tests inside `wire.rs`, D-41); integration against the fake server | `cargo test --lib ynab::wire`, `cargo test --test ynab_client` | `cargo test --locked` |
+| M | Unit, table-driven, no I/O, tests inside each module (D-41) | `cargo test --lib ynab::` | `cargo test --locked` |
 | S | Integration against a new sandbox database per test; sync runs against the fake server; scheduler `tick` without wall clock; scheduler loop and the 10 000-transaction run are `#[ignore]` (T3) | `cargo test --test ynab_apply*`, `--test ynab_sync*`, `--test ynab_scheduler` | `cargo test --locked`; T3: `cargo test --release -- --ignored` |
 | R | API tests through `common::spawn_with` and the fake server; end-to-end replace then delta with full fixtures | `cargo test --test sync_api`, `--test sync_e2e` | `cargo test --locked`, `deploy/smoke-test.sh` (sync off) |
 | B | API tests through `common::spawn` | `cargo test --test budget_groups`, `budget_allocations`, `budget_splits` | `cargo test --locked` |
