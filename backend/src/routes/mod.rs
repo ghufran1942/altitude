@@ -3,6 +3,7 @@ pub use auth::create_user;
 mod budget;
 mod health;
 mod state;
+mod sync;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, Method};
@@ -57,7 +58,8 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/paycheck",
             get(budget::get_paycheck).put(budget::save_paycheck),
-        );
+        )
+        .route("/sync/ynab", get(sync::get_status).post(sync::post_sync));
 
     Router::new()
         .nest("/api", api)
