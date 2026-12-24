@@ -1,0 +1,13 @@
+[advisories]
+ignore = [
+    # libsqlite3-sys 0.30.1, pulled in by sqlx-sqlite.
+    # It is in backend/Cargo.lock only and is not compiled: the backend
+    # enables only the sqlx postgres driver.
+    # Remove this entry when the lock file no longer holds the crate.
+    "RUSTSEC-2026-0459",
+    # rsa 0.9.10, pulled in by sqlx-mysql.
+    # It is in backend/Cargo.lock only and is not compiled: the backend
+    # enables only the sqlx postgres driver.
+    # Remove this entry when the lock file no longer holds the crate.
+    "RUSTSEC-2023-0071",
+]
