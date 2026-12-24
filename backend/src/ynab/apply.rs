@@ -5,11 +5,44 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::Serialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::ynab::apply_accounts::{self, AccountStats};
+use crate::ynab::apply_categories::{self, CategoryStats};
+use crate::ynab::apply_months::{self, MonthStats};
+use crate::ynab::apply_transactions::{self, TransactionStats};
+use crate::ynab::map::ChangeSet;
 use crate::ynab::map_accounts::AccountKind;
 use crate::ynab::model::{Known, LinkKind};
+
+/// The counts of each area of one apply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ApplyStats {
+    pub accounts: AccountStats,
+    pub categories: CategoryStats,
+    pub months: MonthStats,
+    pub transactions: TransactionStats,
+}
+
+/// Applies the change set in area order: accounts, categories, months, transactions.
+pub async fn apply(
+    conn: &mut PgConnection,
+    user: Uuid,
+    cs: &ChangeSet,
+) -> Result<ApplyStats, sqlx::Error> {
+    let accounts = apply_accounts::apply(&mut *conn, user, &cs.accounts).await?;
+    let categories = apply_categories::apply(&mut *conn, user, &cs.categories).await?;
+    let months = apply_months::apply(&mut *conn, user, &cs.months).await?;
+    let transactions = apply_transactions::apply(&mut *conn, user, &cs.transactions).await?;
+    Ok(ApplyStats {
+        accounts,
+        categories,
+        months,
+        transactions,
+    })
+}
 
 /// State from earlier syncs: payee names, linked subtransaction ids and linked credit accounts
 /// by name (R-066).
