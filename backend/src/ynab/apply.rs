@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ use crate::ynab::map_accounts::AccountKind;
 use crate::ynab::model::{Known, LinkKind};
 
 /// The counts of each area of one apply.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApplyStats {
     pub accounts: AccountStats,
     pub categories: CategoryStats,

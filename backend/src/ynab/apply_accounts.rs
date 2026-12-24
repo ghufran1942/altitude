@@ -1,6 +1,6 @@
 //! Account apply (effectful). Writes through `ynab_links` on the run's connection (ST-26).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -9,7 +9,7 @@ use crate::ynab::map_accounts::{AccountChanges, AccountRecord};
 use crate::ynab::model::LinkKind;
 
 /// Account counts of one sync run.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountStats {
     pub upserted: u32,
     pub archived: u32,

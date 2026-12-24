@@ -1,7 +1,7 @@
 //! One sync run: its errors, its report and the stored status.
 
 use chrono::{DateTime, Utc};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -38,9 +38,12 @@ pub enum SyncError {
 }
 
 /// The result of one sync run (architecture `SyncReport`, R-091).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncReport {
-    #[serde(serialize_with = "serialize_mode")]
+    #[serde(
+        serialize_with = "serialize_mode",
+        deserialize_with = "deserialize_mode"
+    )]
     pub mode: SyncMode,
     pub plan_id: String,
     pub plan_name: String,
@@ -52,7 +55,7 @@ pub struct SyncReport {
 }
 
 /// An account whose Altitude balance differs from its YNAB balance after a run.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BalanceDifference {
     pub account_id: Uuid,
     pub name: String,
@@ -304,11 +307,91 @@ async fn store_error(
     Ok(())
 }
 
+/// The id of the user whose email equals `YNAB_USER_EMAIL` without regard to case; `None` when
+/// no user has it (R-094). The cast keeps the comparison in `citext`; a `text` parameter would
+/// make it case-sensitive.
+pub async fn sync_user(pool: &PgPool, cfg: &YnabConfig) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("select id from users where email = $1::citext")
+        .bind(&cfg.user_email)
+        .fetch_optional(pool)
+        .await
+}
+
+/// The columns of `ynab_sync_state` that `status` reads.
+#[derive(sqlx::FromRow)]
+struct StateRow {
+    plan_id: Option<String>,
+    plan_name: Option<String>,
+    server_knowledge: Option<i64>,
+    last_started_at: Option<DateTime<Utc>>,
+    last_finished_at: Option<DateTime<Utc>>,
+    last_status: Option<String>,
+    last_error: Option<String>,
+    last_report: Option<Json<SyncReport>>,
+}
+
+/// The stored sync state of `user` with the configured interval (R-092). The first sync is done
+/// when a knowledge is stored. A user with no stored state has no plan and no last run.
+pub async fn status(
+    pool: &PgPool,
+    cfg: &YnabConfig,
+    user: Uuid,
+) -> Result<SyncStatus, sqlx::Error> {
+    let row: Option<StateRow> = sqlx::query_as(
+        "select plan_id, plan_name, server_knowledge, last_started_at, last_finished_at, \
+           last_status, last_error, last_report \
+         from ynab_sync_state where user_id = $1",
+    )
+    .bind(user)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(SyncStatus {
+            plan_id: None,
+            plan_name: None,
+            first_sync_done: false,
+            interval_minutes: cfg.interval_minutes,
+            last_run: None,
+        });
+    };
+    // A run stores its status and both instants in one statement, so they are set together.
+    let last_run = match (row.last_status, row.last_started_at, row.last_finished_at) {
+        (Some(status), Some(started_at), Some(finished_at)) => Some(LastRun {
+            started_at,
+            finished_at,
+            status,
+            error: row.last_error,
+            report: row.last_report.map(|Json(report)| report),
+        }),
+        _ => None,
+    };
+    Ok(SyncStatus {
+        plan_id: row.plan_id,
+        plan_name: row.plan_name,
+        first_sync_done: row.server_knowledge.is_some(),
+        interval_minutes: cfg.interval_minutes,
+        last_run,
+    })
+}
+
 /// Writes the mode as `"replace"` or `"delta"`.
 fn serialize_mode<S: Serializer>(mode: &SyncMode, s: S) -> Result<S::Ok, S::Error> {
     match mode {
         SyncMode::Replace => s.serialize_str("replace"),
         SyncMode::Delta => s.serialize_str("delta"),
+    }
+}
+
+/// Reads the mode as `serialize_mode` writes it and refuses any other text.
+fn deserialize_mode<'de, D: Deserializer<'de>>(d: D) -> Result<SyncMode, D::Error> {
+    let text = String::deserialize(d)?;
+    match text.as_str() {
+        "replace" => Ok(SyncMode::Replace),
+        "delta" => Ok(SyncMode::Delta),
+        other => Err(serde::de::Error::unknown_variant(
+            other,
+            &["replace", "delta"],
+        )),
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Once;
 
 use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::ynab::model::SyncMode;
-use altitude_backend::ynab::sync::{run_sync, SyncError};
+use altitude_backend::ynab::sync::{run_sync, status, sync_user, SyncError, SyncStatus};
 use fake_ynab::FakeYnab;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -750,5 +750,118 @@ async fn run_on_standby_returns_standby() {
     assert!(accounts(&pool).await.is_empty());
     held.rollback().await.unwrap();
     standby.close().await;
+    guard.drop_db(pool).await;
+}
+
+/// The stored start and finish times of the only state row.
+async fn run_times(
+    pool: &PgPool,
+) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
+    sqlx::query_as("select last_started_at, last_finished_at from ynab_sync_state")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+// R-092, D-4, architecture SyncStatus: before a run the status is empty; after a run it holds the
+// stored outcome. A failed run keeps the plan and the first sync and drops the report.
+#[tokio::test]
+async fn status_reports_stored_outcome() {
+    let (pool, guard, user) = setup().await;
+    let denied = FakeYnab::start(503, r#"{"error":{"id":"503","name":"unavailable"}}"#).await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let mut config = cfg(&fake, Some(PLAN));
+    config.interval_minutes = 45;
+    let empty = SyncStatus {
+        plan_id: None,
+        plan_name: None,
+        first_sync_done: false,
+        interval_minutes: 45,
+        last_run: None,
+    };
+    assert_eq!(status(&pool, &config, user).await.unwrap(), empty);
+
+    // A failed first run: a last run, but no plan and no first sync.
+    let err = run_sync(&pool, &cfg(&denied, Some(PLAN)), user, SyncMode::Replace)
+        .await
+        .unwrap_err();
+    let s = status(&pool, &config, user).await.unwrap();
+    assert_eq!((s.plan_id, s.plan_name), (None, None));
+    assert!(!s.first_sync_done);
+    let run = s.last_run.unwrap();
+    assert_eq!((run.started_at, run.finished_at), run_times(&pool).await);
+    assert_eq!(run.status, "error");
+    assert_eq!(run.error, Some(err.to_string()));
+    assert_eq!(run.report, None);
+
+    let report = run_sync(&pool, &config, user, SyncMode::Replace)
+        .await
+        .unwrap();
+    let s = status(&pool, &config, user).await.unwrap();
+    assert_eq!(s.plan_id.as_deref(), Some(PLAN));
+    assert_eq!(s.plan_name.as_deref(), Some("Household"));
+    assert!(s.first_sync_done);
+    assert_eq!(s.interval_minutes, 45);
+    let run = s.last_run.unwrap();
+    assert_eq!((run.started_at, run.finished_at), run_times(&pool).await);
+    assert!(run.finished_at >= run.started_at);
+    assert_eq!(run.status, "ok");
+    assert_eq!(run.error, None);
+    assert_eq!(run.report, Some(report));
+
+    // An ok delta run: its report is read back with its mode.
+    let report = run_sync(&pool, &config, user, SyncMode::Delta)
+        .await
+        .unwrap();
+    assert_eq!(report.mode, SyncMode::Delta);
+    let s = status(&pool, &config, user).await.unwrap();
+    let run = s.last_run.unwrap();
+    assert_eq!((run.status.as_str(), run.error), ("ok", None));
+    assert_eq!(run.report, Some(report));
+
+    let err = run_sync(&pool, &cfg(&denied, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    let s = status(&pool, &config, user).await.unwrap();
+    assert_eq!(s.plan_id.as_deref(), Some(PLAN));
+    assert_eq!(s.plan_name.as_deref(), Some("Household"));
+    assert!(s.first_sync_done);
+    let run = s.last_run.unwrap();
+    assert_eq!((run.started_at, run.finished_at), run_times(&pool).await);
+    assert_eq!(run.status, "error");
+    assert_eq!(run.error, Some(err.to_string()));
+    assert_eq!(run.report, None);
+
+    // The state of one user is not the status of another.
+    let other = status(&pool, &config, Uuid::new_v4()).await.unwrap();
+    assert_eq!(other, empty);
+    guard.drop_db(pool).await;
+}
+
+// R-094, A1: the user whose email equals YNAB_USER_EMAIL ignoring case; none on no match.
+#[tokio::test]
+async fn sync_user_matches_email_ignoring_case() {
+    let (pool, guard, user) = setup().await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let mut config = cfg(&fake, None);
+    let bob: Uuid = sqlx::query_scalar(
+        "insert into users (email, password_hash) values ('bob@example.com', 'x') returning id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (email, want) in [
+        ("ann@example.COM", Some(user)),
+        ("BOB@EXAMPLE.COM", Some(bob)),
+        ("nobody@x", None),
+        // Equality, not a pattern or a part of the address.
+        ("an_@example.com", None),
+        ("%@example.com", None),
+        ("ann@example.co", None),
+    ] {
+        config.user_email = email.to_string();
+        assert_eq!(sync_user(&pool, &config).await.unwrap(), want, "{email}");
+    }
+    assert!(fake.requests().is_empty());
     guard.drop_db(pool).await;
 }

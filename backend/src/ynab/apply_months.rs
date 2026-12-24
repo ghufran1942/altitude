@@ -1,12 +1,12 @@
 //! Month apply (effectful). Empty until a later step.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::ynab::map_months::MonthChanges;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonthStats {}
 
 pub async fn apply(
