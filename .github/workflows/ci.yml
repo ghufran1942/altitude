@@ -73,6 +73,10 @@ jobs:
       - name: Dependency audit (backend)
         working-directory: backend
         run: cargo audit
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Licence check (backend)
+        working-directory: backend
+        run: cargo deny check licenses
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
