@@ -84,7 +84,8 @@ pub struct LastRun {
 /// store plan, knowledge and the ok outcome (R-082, R-092, R-148). Replace mode first removes
 /// the user's budget data. Delta mode sends the stored knowledge (R-083, R-149) and is refused
 /// with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the stored
-/// plan (R-089). A failed run rolls back and returns the error.
+/// plan (R-089). A run that fails in the fetch, the mapping or the database work rolls back in
+/// full and then stores the error outcome (R-085, R-092, D-9); a refused run stores nothing.
 pub async fn run_sync(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -92,6 +93,38 @@ pub async fn run_sync(
     mode: SyncMode,
 ) -> Result<SyncReport, SyncError> {
     let started_at = Utc::now();
+    let result = sync_once(pool, cfg, user, mode, started_at).await;
+    let failed = match &result {
+        Err(
+            err @ (SyncError::Ynab(_) | SyncError::Map(_) | SyncError::Plan(_) | SyncError::Db(_)),
+        ) => Some(err),
+        _ => None,
+    };
+    if let Some(err) = failed {
+        let finished_at = Utc::now();
+        let text = err.to_string();
+        if let Err(store_err) = store_error(pool, user, &text, started_at, finished_at).await {
+            tracing::error!(error = %store_err, "ynab sync could not store its error outcome");
+        }
+        tracing::info!(
+            mode = ?mode,
+            error = %text,
+            duration_ms = (finished_at - started_at).num_milliseconds(),
+            "ynab sync failed"
+        );
+    }
+    result
+}
+
+/// The steps of one run after `started_at`: plan check, fetch, and the database work in one
+/// transaction, which is rolled back when a step fails.
+async fn sync_once(
+    pool: &PgPool,
+    cfg: &YnabConfig,
+    user: Uuid,
+    mode: SyncMode,
+    started_at: DateTime<Utc>,
+) -> Result<SyncReport, SyncError> {
     let (plan_id, last_knowledge) = match mode {
         SyncMode::Replace => match &cfg.plan_id {
             Some(id) => (id.clone(), None),
@@ -107,31 +140,44 @@ pub async fn run_sync(
         .map_err(SyncError::Ynab)?;
 
     let mut tx = pool.begin().await.map_err(SyncError::Db)?;
-    if mode == SyncMode::Replace {
-        apply::replace_all(&mut tx, user)
+    let work = async {
+        if mode == SyncMode::Replace {
+            apply::replace_all(&mut tx, user)
+                .await
+                .map_err(SyncError::Db)?;
+        }
+        let known = apply::load_known(&mut tx, user)
             .await
             .map_err(SyncError::Db)?;
-    }
-    let known = apply::load_known(&mut tx, user)
-        .await
-        .map_err(SyncError::Db)?;
-    let changes = map_plan(&export, &known, mode).map_err(SyncError::Map)?;
-    let stats = apply::apply(&mut tx, user, &changes)
-        .await
-        .map_err(SyncError::Db)?;
-    let report = SyncReport {
-        mode,
-        plan_id: changes.plan_id.clone(),
-        plan_name: changes.plan_name.clone(),
-        server_knowledge: changes.server_knowledge,
-        stats,
-        rounded_amounts: changes.rounded(),
-        balance_differences: Vec::new(),
+        let changes = map_plan(&export, &known, mode).map_err(SyncError::Map)?;
+        let stats = apply::apply(&mut tx, user, &changes)
+            .await
+            .map_err(SyncError::Db)?;
+        let report = SyncReport {
+            mode,
+            plan_id: changes.plan_id.clone(),
+            plan_name: changes.plan_name.clone(),
+            server_knowledge: changes.server_knowledge,
+            stats,
+            rounded_amounts: changes.rounded(),
+            balance_differences: Vec::new(),
+        };
+        let finished_at = Utc::now();
+        store_ok(&mut tx, user, &report, started_at, finished_at)
+            .await
+            .map_err(SyncError::Db)?;
+        Ok::<_, SyncError>((report, finished_at))
     };
-    let finished_at = Utc::now();
-    store_ok(&mut tx, user, &report, started_at, finished_at)
-        .await
-        .map_err(SyncError::Db)?;
+    let (report, finished_at) = match work.await {
+        Ok(done) => done,
+        Err(err) => {
+            // The run's own error is the outcome; a failed rollback ends with the connection.
+            if let Err(rollback_err) = tx.rollback().await {
+                tracing::error!(error = %rollback_err, "ynab sync rollback failed");
+            }
+            return Err(err);
+        }
+    };
     tx.commit().await.map_err(SyncError::Db)?;
 
     tracing::info!(
@@ -200,6 +246,33 @@ async fn store_ok(
     .bind(finished_at)
     .bind(Json(report))
     .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Stores the error outcome of a failed run in `ynab_sync_state`, outside the rolled-back
+/// transaction. Creates the row on a first run; keeps the stored plan and knowledge (R-085,
+/// R-092, D-9).
+async fn store_error(
+    pool: &PgPool,
+    user: Uuid,
+    text: &str,
+    started_at: DateTime<Utc>,
+    finished_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into ynab_sync_state (user_id, last_started_at, last_finished_at, last_status, \
+           last_error, last_report, updated_at) \
+         values ($1, $2, $3, 'error', $4, null, now()) \
+         on conflict (user_id) do update set last_started_at = excluded.last_started_at, \
+           last_finished_at = excluded.last_finished_at, last_status = 'error', \
+           last_error = excluded.last_error, last_report = null, updated_at = now()",
+    )
+    .bind(user)
+    .bind(started_at)
+    .bind(finished_at)
+    .bind(text)
+    .execute(pool)
     .await?;
     Ok(())
 }

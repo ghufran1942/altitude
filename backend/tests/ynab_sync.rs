@@ -419,3 +419,207 @@ async fn empty_delta_changes_no_row_and_stores_knowledge() {
     assert_eq!(state(&pool, user).await.2, Some(44));
     guard.drop_db(pool).await;
 }
+
+/// Every budget row, link and payee, as one value.
+async fn snapshot(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar(
+        "select jsonb_build_object(
+           'accounts', (select jsonb_agg(to_jsonb(t) order by t.id) from accounts t),
+           'envelopes', (select jsonb_agg(to_jsonb(t) order by t.id) from envelopes t),
+           'transactions', (select jsonb_agg(to_jsonb(t) order by t.id) from transactions t),
+           'allocations', (select jsonb_agg(to_jsonb(t) order by t.id) from allocations t),
+           'links', (select jsonb_agg(to_jsonb(t) order by t.kind, t.ynab_id) from ynab_links t),
+           'payees', (select jsonb_agg(to_jsonb(t) order by t.ynab_id) from ynab_payees t))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// R-085, R-092: a YNAB 401 changes no data and stores the error, also on the first run.
+#[tokio::test]
+async fn ynab_failure_keeps_data_and_stores_error() {
+    let (pool, guard, user) = setup().await;
+    let denied = FakeYnab::start(401, r#"{"error":{"id":"401","name":"not_authorized"}}"#).await;
+    let config = cfg(&denied, Some(PLAN));
+    run_sync(&pool, &config, user, SyncMode::Replace)
+        .await
+        .unwrap_err();
+    let first = state(&pool, user).await;
+    assert_eq!((first.2, first.3.as_deref()), (None, Some("error")));
+    assert!(first.4.unwrap().starts_with("YNAB HTTP 401"));
+    assert_eq!((first.5, first.6), (false, true));
+
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    replace(&pool, &fake, Some(PLAN), user).await;
+    let before = snapshot(&pool).await;
+    type Time = chrono::DateTime<chrono::Utc>;
+    let (ok_finished, ok_updated): (Time, Time) =
+        sqlx::query_as("select last_finished_at, updated_at from ynab_sync_state")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    take_run_log();
+    let err = run_sync(&pool, &config, user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Ynab(_)), "{err:?}");
+    assert_eq!(snapshot(&pool).await, before);
+    let s = state(&pool, user).await;
+    assert_eq!(
+        (s.0.as_deref(), s.1.as_deref()),
+        (Some(PLAN), Some("Household"))
+    );
+    assert_eq!((s.2, s.3.as_deref()), (Some(42), Some("error")));
+    let text = s.4.unwrap();
+    assert!(text.starts_with("YNAB HTTP 401"), "{text}");
+    assert_eq!(text, err.to_string());
+    assert_eq!((s.5, s.6), (false, true));
+    let started_later: bool =
+        sqlx::query_scalar("select last_started_at >= $1 from ynab_sync_state")
+            .bind(ok_finished)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(started_later, "the failed run kept the earlier start time");
+    // The run starts before its YNAB request and finishes after it; it writes one `info` line
+    // with mode, error and duration (ST-42).
+    let request = denied.requests().last().unwrap().at;
+    let (started, finished, updated): (Time, Time, Time) =
+        sqlx::query_as("select last_started_at, last_finished_at, updated_at from ynab_sync_state")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(started <= request && request <= finished);
+    assert!(ok_updated < updated, "updated_at");
+    let line = serde_json::json!({"message": "ynab sync failed", "mode": "Delta", "error": text,
+        "duration_ms": (finished - started).num_milliseconds()});
+    assert_eq!(take_run_log(), [line]);
+    guard.drop_db(pool).await;
+}
+
+// R-085, R-092, D-30: a MapError after the fetch changes no data and stores its text.
+#[tokio::test]
+async fn map_failure_keeps_data_and_stores_error() {
+    let (pool, guard, user) = setup().await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    let before = snapshot(&pool).await;
+    let body = empty_plan(PLAN, 43).replace(r#""decimal_digits":2"#, r#""decimal_digits":3"#);
+    let fake = FakeYnab::start(200, &body).await;
+    let err = run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Map(_)), "{err:?}");
+    assert_eq!(snapshot(&pool).await, before);
+    let s = state(&pool, user).await;
+    assert_eq!((s.2, s.3.as_deref()), (Some(42), Some("error")));
+    assert_eq!(
+        s.4.as_deref(),
+        Some("YNAB plan currency USD uses 3 decimal digits; Altitude supports at most 2")
+    );
+    assert!(!s.5);
+    guard.drop_db(pool).await;
+}
+
+// R-082, R-085, D-9: the outcome is written in the transaction of the data, so a failure to
+// write it takes the data back too.
+#[tokio::test]
+async fn failure_to_store_the_outcome_rolls_back_the_data() {
+    let (pool, guard, user) = setup().await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    replace(&pool, &fake, Some(PLAN), user).await;
+    sqlx::raw_sql(
+        "create function boom() returns trigger language plpgsql as
+           $$ begin raise exception 'boom'; end $$;
+         create trigger boom before insert on ynab_sync_state for each row
+           when (new.last_status = 'ok') execute function boom();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = snapshot(&pool).await;
+    let err = run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Replace)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Db(_)), "{err:?}");
+    assert_eq!(snapshot(&pool).await, before);
+    let s = state(&pool, user).await;
+    assert_eq!((s.2, s.3.as_deref()), (Some(42), Some("error")));
+    guard.drop_db(pool).await;
+}
+
+// R-084, R-089, D-9: a refused run is not a run; it stores no outcome.
+#[tokio::test]
+async fn refused_run_stores_no_outcome() {
+    let (pool, guard, user) = setup().await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    let rows: i64 = sqlx::query_scalar("select count(*) from ynab_sync_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    replace(&pool, &fake, Some(PLAN), user).await;
+    let before = state(&pool, user).await;
+    run_sync(&pool, &cfg(&fake, Some("p2")), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    assert_eq!(state(&pool, user).await, before);
+    guard.drop_db(pool).await;
+}
+
+// R-085, R-092: a database failure after replace_all brings every row back.
+#[tokio::test]
+async fn database_failure_rolls_back_the_whole_run() {
+    let (pool, guard, user) = setup().await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    let delta = FakeYnab::start(200, &empty_plan(PLAN, 43)).await;
+    run_sync(&pool, &cfg(&delta, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "insert into accounts (user_id, name) select id, 'Manual' from users;
+         insert into envelopes (user_id, name) select id, 'Food' from users;
+         insert into transactions (user_id, account_id, date, amount_cents)
+           select user_id, id, '2026-01-02', -500 from accounts where name = 'Manual';
+         insert into allocations (user_id, month, envelope_id, amount_cents)
+           select user_id, '2026-01', id, 900 from envelopes where name = 'Food';
+         insert into ynab_payees (user_id, ynab_id, name) select id, 'py', 'Shop' from users;
+         create function boom() returns trigger language plpgsql as
+           $$ begin raise exception 'boom'; end $$;
+         create trigger boom before insert on accounts for each row execute function boom();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = snapshot(&pool).await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let err = run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Replace)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Db(_)), "{err:?}");
+    assert_eq!(snapshot(&pool).await, before);
+    let s = state(&pool, user).await;
+    assert_eq!((s.2, s.3.as_deref()), (Some(43), Some("error")));
+    let text = s.4.unwrap();
+    assert!(
+        text.starts_with("database error: ") && text.contains("boom"),
+        "{text}"
+    );
+    assert_eq!((s.5, s.6), (false, true));
+    guard.drop_db(pool).await;
+}
