@@ -9,7 +9,7 @@ use std::sync::Once;
 
 use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::ynab::model::SyncMode;
-use altitude_backend::ynab::sync::run_sync;
+use altitude_backend::ynab::sync::{run_sync, SyncError};
 use fake_ynab::FakeYnab;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -249,5 +249,173 @@ async fn replace_of_empty_plan_clears_rows_and_stores_knowledge() {
     assert_eq!(json["balance_differences"], serde_json::json!([]));
     assert!(accounts(&pool).await.is_empty());
     assert_eq!(state(&pool, user).await.2, Some(5));
+    guard.drop_db(pool).await;
+}
+
+// R-083, D-5: delta sends the stored knowledge and stores the new one, for the plan of
+// YNAB_PLAN_ID or, when that is unset, the stored plan.
+#[tokio::test]
+async fn delta_run_sends_stored_knowledge_and_stores_new() {
+    let (pool, guard, user) = setup().await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    for (plan, sent, stored) in [(Some(PLAN), 42, 43), (None, 43, 44)] {
+        let fake = FakeYnab::start(200, &empty_plan(PLAN, stored)).await;
+        let report = run_sync(&pool, &cfg(&fake, plan), user, SyncMode::Delta)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&report).unwrap()["mode"], "delta");
+        let req = fake.requests();
+        assert_eq!(req.len(), 1);
+        assert_eq!(req[0].path, format!("/plans/{PLAN}"));
+        assert_eq!(req[0].query, format!("last_knowledge_of_server={sent}"));
+        assert_eq!(state(&pool, user).await.2, Some(stored));
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-035, R-063, R-069, D-18, D-30: a run maps the export in its own mode. A delta keeps the
+// order of an existing account and accepts a null currency format; a replace refuses it.
+#[tokio::test]
+async fn each_run_maps_the_export_in_its_own_mode() {
+    let (pool, guard, user) = setup().await;
+    let first = r#""accounts": [{"id": "a0", "name": "Old", "type": "cash", "on_budget": true,
+        "closed": false, "balance": 0, "cleared_balance": 0, "uncleared_balance": 0,
+        "deleted": false},"#;
+    let two = FIXTURE.replace(r#""accounts": ["#, first);
+    let fake = FakeYnab::start(200, &two).await;
+    replace(&pool, &fake, Some(PLAN), user).await;
+
+    let mut one: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    one["data"]["plan"]["accounts"][0]["name"] = "Renamed".into();
+    one["data"]["plan"]["currency_format"] = serde_json::Value::Null;
+    let fake = FakeYnab::start(200, &one.to_string()).await;
+    run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap();
+    let rows: Vec<(String, i32)> =
+        sqlx::query_as("select name, sort_order from accounts order by sort_order")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [("Old".to_string(), 0), ("Renamed".to_string(), 1)]);
+
+    let err = run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Replace)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "YNAB plan currency format is unknown");
+    guard.drop_db(pool).await;
+}
+
+// ST-25: the stored state and the accounts of another user are neither read nor changed, also
+// when a link names an account of that user.
+#[tokio::test]
+async fn delta_does_not_use_another_users_state_or_account() {
+    let (pool, guard, user) = setup().await;
+    let bob: Uuid = sqlx::query_scalar(
+        "with bob as (insert into users (email, password_hash) values ('bob@example.com', 'x')
+                      returning id),
+              state as (insert into ynab_sync_state (user_id, plan_id, server_knowledge)
+                        select id, $1, 9 from bob)
+         insert into accounts (user_id, name) select id, 'Bob' from bob returning id",
+    )
+    .bind(PLAN)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let config = cfg(&fake, Some(PLAN));
+    let err = run_sync(&pool, &config, user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::FirstSyncRequired), "{err:?}");
+    assert!(fake.requests().is_empty());
+
+    replace(&pool, &fake, Some(PLAN), user).await;
+    sqlx::query("update ynab_links set altitude_id = $1")
+        .bind(bob)
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_sync(&pool, &config, user, SyncMode::Delta)
+        .await
+        .unwrap();
+    let name: String = sqlx::query_scalar("select name from accounts where id = $1")
+        .bind(bob)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "Bob");
+    guard.drop_db(pool).await;
+}
+
+// R-084: delta with no stored knowledge is refused before any request.
+#[tokio::test]
+async fn delta_without_first_sync_returns_first_sync_required() {
+    let (pool, guard, user) = setup().await;
+    let fake = FakeYnab::start(200, FIXTURE).await;
+    let err = run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::FirstSyncRequired), "{err:?}");
+    assert!(fake.requests().is_empty());
+    guard.drop_db(pool).await;
+}
+
+// R-089, D-5: delta with another YNAB_PLAN_ID is refused; replace uses the new plan.
+#[tokio::test]
+async fn plan_change_refuses_delta_and_replace_uses_new_plan() {
+    let (pool, guard, user) = setup().await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    let fake = FakeYnab::start(200, &empty_plan("p2", 7)).await;
+    let err = run_sync(&pool, &cfg(&fake, Some("p2")), user, SyncMode::Delta)
+        .await
+        .unwrap_err();
+    match err {
+        SyncError::PlanChanged { stored, wanted } => {
+            assert_eq!((stored.as_str(), wanted.as_str()), (PLAN, "p2"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(fake.requests().is_empty());
+    replace(&pool, &fake, Some("p2"), user).await;
+    assert_eq!(fake.requests()[0].path, "/plans/p2");
+    let s = state(&pool, user).await;
+    assert_eq!((s.0.as_deref(), s.2), (Some("p2"), Some(7)));
+    guard.drop_db(pool).await;
+}
+
+// R-149: a delta with no changed entity changes no row and stores the knowledge.
+#[tokio::test]
+async fn empty_delta_changes_no_row_and_stores_knowledge() {
+    let (pool, guard, user) = setup().await;
+    replace(
+        &pool,
+        &FakeYnab::start(200, FIXTURE).await,
+        Some(PLAN),
+        user,
+    )
+    .await;
+    let rows = "select jsonb_build_array((select jsonb_agg(to_jsonb(a)) from accounts a),
+                                         (select jsonb_agg(to_jsonb(l)) from ynab_links l))";
+    let before: serde_json::Value = sqlx::query_scalar(rows).fetch_one(&pool).await.unwrap();
+    let fake = FakeYnab::start(200, &empty_plan(PLAN, 44)).await;
+    run_sync(&pool, &cfg(&fake, Some(PLAN)), user, SyncMode::Delta)
+        .await
+        .unwrap();
+    let after: serde_json::Value = sqlx::query_scalar(rows).fetch_one(&pool).await.unwrap();
+    assert_eq!(after, before);
+    assert_eq!(state(&pool, user).await.2, Some(44));
     guard.drop_db(pool).await;
 }
