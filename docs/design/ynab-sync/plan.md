@@ -43,7 +43,8 @@
 | M10 | skeleton | Replace the bool mode flags of the mapping core with SyncMode, adding AccountKind::as_str | R-035, R-041, R-063, R-157 | backend/src/ynab/money.rs, backend/src/ynab/map_accounts.rs, backend/src/ynab/map_categories.rs, backend/src/ynab/map.rs | backend/src/ynab/model.rs#SyncMode, backend/src/ynab/model.rs#MapError, backend/src/ynab/wire.rs#CurrencyFormat, backend/src/ynab/wire.rs#PlanDetail | docs/reference/digest/cards/data-formats.md, docs/reference/digest/cards/accounts.md | `cd backend && cargo test --locked --lib ynab::` |
 | R01 | skeleton | Add Secret, YnabConfig and the YNAB environment variables | R-099, R-100, R-101 | backend/src/config.rs, backend/src/main.rs | - | docs/reference/digest/cards/auth-tokens.md | `cd backend && cargo test --locked --lib config` |
 | Y02 | skeleton | Add YnabClient::get_plan and the fake YNAB test server | R-014, R-015, R-016, R-019, R-025, R-031 | backend/src/ynab/client.rs, backend/src/ynab/mod.rs, backend/Cargo.toml, backend/Cargo.lock, backend/tests/fake_ynab/mod.rs, backend/tests/ynab_client.rs | backend/src/ynab/wire.rs#PlanExport, backend/src/config.rs#YnabConfig, backend/src/config.rs#Secret, backend/tests/fixtures/ynab/plan_small.json | docs/reference/digest/cards/api-basics.md, docs/reference/digest/cards/auth-tokens.md, docs/reference/digest/cards/delta-requests.md, docs/reference/digest/cards/plans.md | `cd backend && cargo test --locked --test ynab_client` |
-| S01 | skeleton | Add link helpers, load_known and replace_all | R-066, R-154 | backend/src/ynab/apply.rs, backend/src/ynab/mod.rs, backend/tests/ynab_apply.rs | database/migrations/0002_ynab_sync.sql, backend/src/ynab/model.rs#Known, backend/src/ynab/model.rs#LinkKind, backend/tests/common/mod.rs#new_database, backend/src/lib.rs#migrate | - | `cd backend && cargo test --locked --test ynab_apply` |
+| S14 | skeleton | Add the link helpers link_get and link_set | R-154 | backend/src/ynab/apply.rs, backend/src/ynab/mod.rs, backend/tests/ynab_links.rs | database/migrations/0002_ynab_sync.sql, backend/src/ynab/model.rs#LinkKind, backend/tests/common/mod.rs#new_database, backend/tests/common/mod.rs#admin_url, backend/src/lib.rs#migrate | - | `cd backend && cargo test --locked --test ynab_links` |
+| S15 | skeleton | Add load_known and replace_all | R-066 | backend/src/ynab/apply.rs, backend/tests/ynab_apply.rs | database/migrations/0002_ynab_sync.sql, backend/src/ynab/model.rs#Known, backend/src/ynab/map_accounts.rs#AccountKind, backend/tests/common/mod.rs#new_database, backend/tests/common/mod.rs#admin_url, backend/src/lib.rs#migrate | - | `cd backend && cargo test --locked --test ynab_apply` |
 | S02 | skeleton | Add account apply and the apply orchestrator with empty category, month and transaction areas | R-067, R-068, R-069 | backend/src/ynab/apply.rs, backend/src/ynab/apply_accounts.rs, backend/src/ynab/apply_categories.rs, backend/src/ynab/apply_months.rs, backend/src/ynab/apply_transactions.rs, backend/src/ynab/mod.rs, backend/tests/ynab_apply_accounts.rs | backend/src/ynab/map.rs#ChangeSet, backend/src/ynab/map_accounts.rs#AccountChanges, backend/tests/common/mod.rs#new_database, backend/src/ynab/map_accounts.rs#AccountKind | docs/reference/digest/cards/accounts.md | `cd backend && cargo test --locked --test ynab_apply_accounts` |
 | S03 | skeleton | Add run_sync, sync_user and status with standby check, lock, plan-change check and stored outcome | R-082, R-083, R-084, R-085, R-086, R-087, R-089, R-091, R-092, R-094, R-148, R-149 | backend/src/ynab/sync.rs, backend/src/ynab/mod.rs, backend/tests/ynab_sync.rs | backend/src/ynab/client.rs#YnabClient, backend/src/ynab/apply.rs#apply, backend/src/ynab/map.rs#map_plan, backend/src/config.rs#YnabConfig, backend/tests/fake_ynab/mod.rs, backend/tests/fixtures/ynab/plan_small.json, backend/tests/common/mod.rs#new_database | docs/reference/digest/cards/delta-requests.md, docs/reference/digest/cards/plans.md | `cd backend && cargo test --locked --test ynab_sync` |
 | R02 | skeleton | Add the /api/sync/ynab routes and ApiError::Upstream | R-102, R-103, R-104, R-106, R-107, R-108, R-109 | backend/src/routes/sync.rs, backend/src/routes/mod.rs, backend/src/error.rs, backend/tests/sync_api.rs | backend/src/ynab/sync.rs#run_sync, backend/src/ynab/sync.rs#status, backend/src/ynab/sync.rs#sync_user, backend/src/auth.rs#AuthUser, backend/src/lib.rs#AppState, backend/tests/common/mod.rs#spawn_with, backend/tests/fake_ynab/mod.rs | docs/reference/digest/cards/errors-rate-limits.md | `cd backend && cargo test --locked --test sync_api` |
@@ -96,13 +97,13 @@
 Wave | Chains that can run together
 --- | ---
 1 | guardrails (8)
-2 | skeleton (13)
+2 | skeleton (14)
 3 | schema (2), client (2), map-transactions (4), map-categories (2), map-months (1), budget-pure (3), sync-panel (2)
 4 | apply-transactions (4), apply-categories (2), apply-months (1), sync-control (3), budget-api (5), budget-store (3)
 5 | sync-api (3), budget-ui (6)
 
-17 chains, 64 steps. Widest wave: 7 chains. Longest chain: 13 steps.
-Critical path: 33 of 64 steps.
+17 chains, 65 steps. Widest wave: 7 chains. Longest chain: 14 steps.
+Critical path: 34 of 65 steps.
 
 ## Open questions
 
