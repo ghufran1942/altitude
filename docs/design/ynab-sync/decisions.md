@@ -69,7 +69,7 @@ Answer: **A human adds the YNAB OpenAPI specification (or a full plan-export res
 
 - Requirements cite an item ID for every YNAB field they use.
 - Stage 2 (standards) and stage 3 (architecture) can go on before then. Stage 4 (requirements) waits for the new digest.
-- **Open:** the spec file is not yet in `docs/reference/`.
+- The user added the spec as `docs/reference/api-1.json` (OpenAPI 3.1.1, YNAB API 1.95.0). It is digested as S3.
 
 ## Assumptions
 
@@ -113,5 +113,5 @@ The architect proposed these, adjusted to the answers above. Each one stands unl
 | K8 | A11 |
 | K9, K10, K11 | n/a (A7) |
 | K12 | n/a (pull only) |
-| K13 | Q8, open until the spec is digested |
+| K13 | Q8: settled by S3 (`api-1.json`) |
 | K14, K15, K16 | n/a |
