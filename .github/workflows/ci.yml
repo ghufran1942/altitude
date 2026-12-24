@@ -81,6 +81,16 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Test database (sandbox)
+        run: sandbox/run.sh
+      - name: Coverage floor (backend, G-21)
+        working-directory: backend
+        env:
+          # Floor = line coverage of budget-v2 when this step was added, rounded down to a multiple of 5.
+          # Measured 83.02% lines on budget-v2 c0ad8e7. Raise it with a new measurement (cargo llvm-cov --locked --summary-only).
+          COVERAGE_FLOOR: '80'
+        run: cargo llvm-cov --locked --fail-under-lines "$COVERAGE_FLOOR"
 
   steps:
     if: github.event_name != 'schedule' && startsWith(github.ref_name, 'integration/')
