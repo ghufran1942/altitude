@@ -1,0 +1,344 @@
+# ynab-sync: architecture
+
+## Scope
+
+The backend pulls one YNAB plan with one Personal Access Token from the environment, maps its accounts, category groups, categories, transactions (with transfers and splits) and monthly assigned amounts to Altitude rows of one configured user, and applies them in one database transaction: first as a confirmed full replace, then as delta syncs started by the user or by a scheduler. Altitude gains category groups, split transactions and an allocations read API, each with schema, API, offline store and BudgetView support. The YNAB connection is read only; no YNAB write endpoint is called.
+
+## Sources
+
+| Digest items | Determine |
+| --- | --- |
+| S1-R01, S1-R11, S1-R14, S2-I1, S3-I2, S3-I425 | Bearer header on every request, HTTPS only |
+| S1-D03, S1-R49, S1-X01, S1-X02, S1-X12, S1-C02 | One Personal Access Token from the environment; never logged or returned |
+| S1-C10, S2-C2, S3-C2, S1-X09 | Base URL `https://api.ynab.com/v1` |
+| S1-I73, S1-X33 | Paths use `/plans/{plan_id}` only (A6) |
+| S2-I7, S3-I4, S3-I75, S3-I76, S3-I77, S3-I78 | `GET /plans` for plan selection (D-5) |
+| S2-I11, S2-I12, S3-I7, S3-D17, S3-I85, S3-I86 to S3-I94 | One `GET /plans/{plan_id}` export per run (A7, D-7); arrays not required |
+| S1-I37, S1-I38, S1-R16, S2-R4, S2-I13, S3-I6, S3-R8 | Delta requests with `last_knowledge_of_server` and stored `server_knowledge` |
+| S1-I19, S1-R19, S2-I3 | `data` wrapper; null fields |
+| S1-I21, S1-I22 to S1-I34, S3-I56 to S3-I60, S1-C11, S1-C18, S1-R21, S1-X15 | Error parsing and texts (A10, D-11); no retry; request budget |
+| S1-D12, S1-F02, S1-C12, S1-C13, S2-C3, S3-I67, S3-I69, S3-I66, S3-R22 | Milliunits to cents, currency check (A11, D-30) |
+| S1-I36, S1-C17, S3-I247 | Dates stored as given |
+| S3-I103 to S3-I113, S3-I121, S3-R25, S3-I136 | Account fields and type mapping (A13) |
+| S3-I141 to S3-I146, S3-R27, S3-I147 to S3-I153, S3-I156, S3-I174, S3-R34, S1-I68 | Category groups and categories; hidden, internal, deleted (A16, A19, D-16) |
+| S3-I92, S3-I378, S3-I379, S3-I386, S3-R76, S3-I396, S3-I397, S3-R77, S3-D21 | Month categories `budgeted` to allocations (Q7, D-20) |
+| S3-I93, S3-I245 to S3-I258, S3-I265, S3-R54, S3-I402, S3-D36, S3-D37, S2-R16 | Transaction fields, transfers, deletion (A15, Q4, D-12) |
+| S3-I94, S3-I311 to S3-I322, S3-R70, S2-D8, S3-D14, S2-X18, S3-D41, S3-D42 | Subtransactions to split parts (Q5, D-13, D-14) |
+| S3-I88, S3-I195, S3-I196, S3-I197, S3-I199, S2-X8, S1-X24 | Payee names and the "Starting Balance" payee (D-3, D-26) |
+| S1-R25, S1-X16, S1-X17, S1-X22 | Disclaimer in the sync UI; naming; no third parties (A22) |
+
+Conflicts (`conflicts.md`) that touch this design:
+
+| K | Disposition here |
+| --- | --- |
+| K2 | Error body parsed leniently: `{"error": {"id", "name", "detail"}}` per S3-I56 to S3-I60; a body that does not parse gives the status only (D-11) |
+| K4 | 429 and 403 with id `403.4` give the same text; no retry (D-11) |
+| K8, K24 | `cents = milliunits / 10`, half away from zero; plans with `decimal_digits` > 2 refused (A11, D-30) |
+| K13 | Resolved by S3; wire types follow S3 schemas |
+| K18 | `PlanDetail.accounts` is `#[serde(default)]`; an absent array is empty |
+| K20 | Transaction and subtransaction ids are `String`, not `Uuid` |
+| K1, K3, K5, K6, K7, K9, K10, K11, K12, K14, K15, K16, K17, K19, K21, K22, K23, K25 | Not used by this design (A2, A6, A7, A24) |
+
+Gaps (no digest item; each is covered by a decision, no fact is assumed):
+
+| Gap | Covered by |
+| --- | --- |
+| G1: no field links a credit card payment category to its account | D-17 |
+| G2: the order of arrays in the plan export is not stated | D-18 |
+| G3: no item states that a split parent amount equals the sum of its subtransactions | D-27 |
+| G4: no item states which id `transfer_transaction_id` holds when one side of a transfer is a subtransaction | D-13 |
+| G5: no item states that a delta export contains an account whose balance changed | D-28 |
+| G6: no item states the category of a split parent | D-14 |
+
+## Constraints
+
+| Constraint | Value |
+| --- | --- |
+| YNAB request budget | 200 requests per rolling hour per token (S1-C18, S1-R21); a run makes 1 request, 2 when it selects the plan with `GET /plans` |
+| YNAB server timeout | 30 s, then 503 (S1-C11) |
+| Network in tests | None outside the local machine at T0 and T1 (A23, ST-36) |
+| Database | PostgreSQL 16; new tables follow ST-24; migrations `0002`, `0003`, `0004` are new files; `0001_init.sql` does not change (ST-23) |
+| Dependencies | No new crate or npm package; `reqwest` 0.12 (`json`, `rustls-tls`, no default features) moves to `[dependencies]` (Q1, ST-41) |
+| Runtime image | `gcr.io/distroless/cc-debian12:nonroot` (`backend/Dockerfile`); `rustls-tls` needs no system OpenSSL |
+| High availability | The standby backend connects to its own read-only database (`deploy/compose.standby.yml`); writes there fail with SQLSTATE 25006 (`backend/src/error.rs`) |
+| Must not change | Every observable behaviour in "Existing public interfaces" not listed as changed; the CSV import, paycheck and manual entry flows on transactions that are not split; offline mode for accounts, envelopes and transactions |
+| Feature switch | The sync is off unless `YNAB_TOKEN` and `YNAB_USER_EMAIL` are both set and not empty (A1) |
+
+## Components
+
+| Prefix | Component | Responsibility | Owned files | Kind |
+| --- | --- | --- | --- | --- |
+| D | Schema | Tables, constraints and aggregate functions; schema tests | `database/migrations/0002_ynab_sync.sql`, `0003_category_groups.sql`, `0004_transaction_splits.sql`; `database/tests/ynab_sync_test.sql`, `category_groups_test.sql`, `transaction_splits_test.sql` | effectful (SQL) |
+| Y | YNAB client | HTTP calls to YNAB, response types, error values | `backend/src/ynab/client.rs`, `backend/src/ynab/wire.rs`, `backend/tests/ynab_client.rs`, `backend/tests/fake_ynab/mod.rs`, `backend/tests/fixtures/ynab/` | `client.rs` effectful; `wire.rs` pure |
+| M | Mapping core | YNAB export plus known state to a change set keyed by YNAB ids; money conversion | `backend/src/ynab/money.rs`, `model.rs`, `map.rs`, `map_accounts.rs`, `map_categories.rs`, `map_months.rs`, `map_transactions.rs` | pure |
+| S | Sync engine | Load known state, replace, apply change sets through `ynab_links`, run with lock and state, scheduler | `backend/src/ynab/mod.rs`, `apply.rs`, `apply_accounts.rs`, `apply_categories.rs`, `apply_months.rs`, `apply_transactions.rs`, `sync.rs`, `scheduler.rs`; `backend/tests/ynab_apply*.rs`, `backend/tests/ynab_sync*.rs`, `backend/tests/ynab_scheduler.rs` | effectful |
+| R | Sync routes and configuration | Environment, `Secret`, `ApiError::Upstream`, `/api/sync/ynab`, scheduler start, deploy wiring, backend README | `backend/src/config.rs`, `backend/src/main.rs`, `backend/src/error.rs`, `backend/src/lib.rs`, `backend/src/routes/sync.rs`, `backend/src/routes/mod.rs` (sync routes), `backend/README.md`, `deploy/compose.yml`, `deploy/compose.standby.yml`, `deploy/.env.example`, `deploy/.env.standby.example`, `backend/tests/sync_api.rs`, `backend/tests/sync_e2e.rs` | effectful |
+| B | Budget API | Category groups, envelope `group_id`, allocations read, split transactions | `backend/src/routes/budget.rs`, `backend/src/routes/mod.rs` (budget routes), `backend/tests/budget_groups.rs`, `budget_allocations.rs`, `budget_splits.rs` | effectful |
+| F | Frontend budget | Pure helpers, cloud and local stores, sync store, BudgetView, forms, sync panel | `frontend/src/lib/budget/splits.js`, `groups.js`, `allocations.js`, `budgetStore.js`, `localBudgetStore.js`, `syncStore.js`, their tests; `frontend/src/components/budget/BudgetView.jsx`, `BudgetForms.jsx`, `SplitEditor.jsx`, `SyncPanel.jsx`, their tests | `splits.js`, `groups.js`, `allocations.js` pure; the rest effectful |
+| Z | Guardrails | Lints, architecture tests, CI jobs | `backend/src/lib.rs` and `backend/src/main.rs` (lint attributes), `backend/tests/arch.rs`, `backend/deny.toml`, `frontend/src/lib/budget/arch.test.js`, `.github/workflows/ci.yml` | n/a |
+
+## Interfaces
+
+### Environment (R, public, read by `altitude-backend serve`)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `YNAB_TOKEN` | unset | Personal Access Token. Empty is unset. Held in `Secret`. |
+| `YNAB_USER_EMAIL` | unset | Email of the one Altitude user who syncs; compared without regard to case. Empty is unset. |
+| `YNAB_PLAN_ID` | unset | Plan id. Unset: the first sync selects the plan with `GET /plans` (D-5). |
+| `YNAB_SYNC_INTERVAL_MINUTES` | `30` | Scheduler interval. `0` turns the scheduler off. Valid: `0` or `5` to `1440`; any other value stops `serve` at start with `YNAB_SYNC_INTERVAL_MINUTES must be 0 or 5..1440`. |
+
+### HTTP endpoints (R and B, public, under `/api`, Bearer access token)
+
+| Method and path | Body | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /sync/ynab` | | 200 `SyncStatus` | 404 `not found` when the sync is off, the sync user does not exist, or the caller is not the sync user |
+| `POST /sync/ynab` | `{"replace": bool}`, optional, default `false` | 200 `SyncReport` | 404 as above; 409 first sync required, busy, plan changed; 502 YNAB or YNAB-data failure; 503 standby |
+| `GET /category-groups` | | 200 rows, order `sort_order, created_at` | |
+| `POST /category-groups` | `{name, sort_order?, archived?}` | 201 row | |
+| `PATCH /category-groups/{id}` | any of `name`, `sort_order`, `archived` | 200 row | 404 |
+| `GET /allocations?month=YYYY-MM` | | 200 `[{envelope_id, month, amount_cents}]`, order `envelope_id` | 400 `month must be YYYY-MM` |
+
+`SyncStatus`:
+
+```json
+{"plan_id": "<text>|null", "plan_name": "<text>|null", "first_sync_done": true,
+ "interval_minutes": 30,
+ "last_run": null | {"started_at": "<RFC 3339 UTC>", "finished_at": "<RFC 3339 UTC>",
+                     "status": "ok" | "error", "error": "<text>|null", "report": "<SyncReport>|null"}}
+```
+
+`SyncReport`:
+
+```json
+{"mode": "replace" | "delta", "plan_id": "<text>", "plan_name": "<text>", "server_knowledge": 0,
+ "accounts":     {"upserted": 0, "archived": 0, "unknown_types": ["<type>"]},
+ "categories":   {"groups_upserted": 0, "groups_archived": 0, "envelopes_upserted": 0,
+                  "envelopes_archived": 0, "skipped_internal": 0},
+ "months":       {"allocations_upserted": 0, "allocations_deleted": 0, "skipped": 0},
+ "transactions": {"upserted": 0, "deleted": 0, "skipped": 0, "transfer_counterparts": 0,
+                  "splits_upserted": 0, "splits_deleted": 0, "splits_skipped": 0,
+                  "split_sum_mismatches": 0, "payees_upserted": 0, "payees_deleted": 0},
+ "rounded_amounts": 0,
+ "balance_differences": [{"account_id": "<uuid>", "name": "<text>", "altitude_cents": 0, "ynab_cents": 0}]}
+```
+
+Category group row: `{id, user_id, name, sort_order, archived, created_at}`. Split part (in `splits` of a transaction row): `{id, amount_cents, envelope_id, transfer_account_id, payee, note, sort_order}`.
+
+### Schema (D, consumed by S and B)
+
+```sql
+-- 0002_ynab_sync.sql
+create table ynab_links (
+  user_id uuid not null references users (id) on delete cascade,
+  kind text not null check (kind in ('account','category_group','category','transaction','subtransaction')),
+  ynab_id text not null,
+  altitude_id uuid not null,
+  payee_ynab_id text,
+  primary key (user_id, kind, ynab_id));
+create index ynab_links_altitude_idx on ynab_links (user_id, altitude_id);
+create table ynab_payees (
+  user_id uuid not null references users (id) on delete cascade,
+  ynab_id text not null, name text not null, primary key (user_id, ynab_id));
+create table ynab_sync_state (
+  user_id uuid primary key references users (id) on delete cascade,
+  plan_id text, plan_name text, server_knowledge bigint,
+  last_started_at timestamptz, last_finished_at timestamptz,
+  last_status text check (last_status in ('ok','error')), last_error text, last_report jsonb,
+  updated_at timestamptz not null default now());
+
+-- 0003_category_groups.sql
+create table category_groups (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users (id) on delete cascade,
+  name text not null, sort_order int not null default 0,
+  archived boolean not null default false, created_at timestamptz not null default now(),
+  unique (id, user_id));
+alter table envelopes add column group_id uuid,
+  add foreign key (group_id, user_id) references category_groups (id, user_id) on delete set null (group_id);
+
+-- 0004_transaction_splits.sql
+alter table transactions add constraint transactions_id_user_key unique (id, user_id);
+create table transaction_splits (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users (id) on delete cascade,
+  transaction_id uuid not null, amount_cents bigint not null,
+  envelope_id uuid, transfer_account_id uuid, payee text, note text,
+  sort_order int not null default 0, created_at timestamptz not null default now(),
+  foreign key (transaction_id, user_id) references transactions (id, user_id) on delete cascade,
+  foreign key (envelope_id, user_id) references envelopes (id, user_id) on delete set null (envelope_id),
+  foreign key (transfer_account_id, user_id) references accounts (id, user_id) on delete cascade);
+create index transaction_splits_user_tx_idx on transaction_splits (user_id, transaction_id);
+-- budget_monthly_totals(p_user): kind='normal' rows without parts, plus parts of kind='normal'
+--   parents whose transfer_account_id is null, grouped by (envelope_id, month of the parent date).
+-- budget_account_totals(p_user): as 0001, plus -amount_cents of every part with
+--   transfer_account_id on that account.
+```
+
+### Backend modules (Y, M, S, R; crate-public through `altitude_backend::ynab`)
+
+```rust
+// config.rs (R)
+pub struct Secret(String);                 // Debug prints "Secret(***)"; fn expose(&self) -> &str
+pub struct YnabConfig { pub token: Secret, pub user_email: String, pub plan_id: Option<String>,
+                        pub interval_minutes: u32, pub base_url: String, pub timeout: std::time::Duration }
+pub struct Config { /* existing fields */ pub ynab: Option<YnabConfig> } // for_tests(): ynab = None
+
+// error.rs (R)
+ApiError::Upstream(String)                  // 502, body {"error": text}
+
+// ynab/wire.rs (Y, pure): serde types for PlanExport { plan: PlanDetail, server_knowledge: i64 },
+//   PlanDetail { id, name, currency_format: Option<CurrencyFormat>, accounts, payees, category_groups,
+//   categories, months, transactions, subtransactions } (arrays #[serde(default)]), Account, Payee,
+//   CategoryGroup, Category, Month, Transaction, SubTransaction, PlanSummary, ErrorDetail.
+//   Account.type and Transaction.cleared are String. Ids are String. date is NaiveDate.
+
+// ynab/client.rs (Y)
+pub struct YnabClient;                                          // holds reqwest::Client, base_url, Secret
+impl YnabClient {
+  pub fn new(cfg: &YnabConfig) -> Result<Self, YnabError>;
+  pub async fn get_plan(&self, plan_id: &str, last_knowledge: Option<i64>) -> Result<PlanExport, YnabError>;
+  pub async fn list_plans(&self) -> Result<Vec<PlanSummary>, YnabError>;
+}
+pub enum YnabError { Http { status: u16, id: Option<String>, name: Option<String>, detail: Option<String> },
+                     Timeout, Transport(String), TooLarge, Parse(String) }    // Display: D-11 texts
+
+// ynab/money.rs (M, pure)
+pub fn cents_from_milliunits(m: i64) -> (i64, bool);           // (cents, rounded)
+pub fn check_currency(f: Option<&CurrencyFormat>, full: bool) -> Result<(), MapError>;
+
+// ynab/model.rs (M, pure)
+pub struct Month(String);                                       // "YYYY-MM"; Month::from_ynab("YYYY-MM-01")
+pub enum LinkKind { Account, CategoryGroup, Category, Transaction, Subtransaction } // as_str() = DB value
+pub enum SyncMode { Replace, Delta }
+pub struct Known { pub payees: HashMap<String, String>,         // YNAB payee id -> name
+                   pub subtransaction_ids: HashSet<String>,
+                   pub credit_accounts: HashMap<String, String> } // account name -> YNAB account id
+pub enum MapError { CurrencyDigits { iso: String, digits: i32 }, CurrencyUnknown, BadMonth(String) }
+
+// ynab/map_accounts.rs, map_categories.rs, map_months.rs, map_transactions.rs (M, pure)
+pub fn map_accounts(plan: &PlanDetail, full: bool) -> AccountChanges;
+pub fn map_categories(plan: &PlanDetail, known: &Known, full: bool) -> CategoryChanges;
+pub fn map_months(plan: &PlanDetail) -> Result<MonthChanges, MapError>;
+pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges;
+//   Each *Changes has `pub rounded: u32` and records keyed by YNAB ids (AccountRecord, GroupRecord,
+//   EnvelopeRecord, AllocationRecord, TransactionRecord, SplitRecord, PayeeRecord); kinds are enums.
+
+// ynab/map.rs (M, pure)
+pub struct ChangeSet { pub plan_id: String, pub plan_name: String, pub server_knowledge: i64,
+  pub accounts: AccountChanges, pub categories: CategoryChanges, pub months: MonthChanges,
+  pub transactions: TransactionChanges }
+pub fn map_plan(export: &PlanExport, known: &Known, mode: SyncMode) -> Result<ChangeSet, MapError>;
+impl ChangeSet { pub fn rounded(&self) -> u32 }
+
+// ynab/apply.rs and apply_*.rs (S); `conn` is the one transaction of the run (ST-26)
+pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sqlx::Error>;
+pub async fn replace_all(conn: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error>;
+pub async fn link_get(conn, user, kind: LinkKind, ynab_id: &str) -> Result<Option<Uuid>, sqlx::Error>;
+pub async fn link_set(conn, user, kind: LinkKind, ynab_id: &str, altitude_id: Uuid, payee: Option<&str>) -> Result<(), sqlx::Error>;
+pub async fn apply(conn, user, cs: &ChangeSet) -> Result<ApplyStats, sqlx::Error>;
+pub struct ApplyStats { pub accounts: AccountStats, pub categories: CategoryStats,
+                        pub months: MonthStats, pub transactions: TransactionStats } // Serialize
+// apply_accounts::apply, apply_categories::apply, apply_months::apply, apply_transactions::apply:
+//   (conn, user, &XChanges) -> Result<XStats, sqlx::Error>
+
+// ynab/sync.rs (S)
+pub enum SyncError { NotConfigured, FirstSyncRequired, Busy, PlanChanged { stored: String, wanted: String },
+                     Standby, Ynab(YnabError), Map(MapError), Plan(String), Db(sqlx::Error) }
+pub async fn sync_user(pool: &PgPool, cfg: &YnabConfig) -> Result<Option<Uuid>, sqlx::Error>;
+pub async fn run_sync(pool: &PgPool, cfg: &YnabConfig, user: Uuid, mode: SyncMode) -> Result<SyncReport, SyncError>;
+pub async fn status(pool: &PgPool, cfg: &YnabConfig, user: Uuid) -> Result<SyncStatus, sqlx::Error>;
+
+// ynab/scheduler.rs (S)
+pub enum Tick { Ran(Result<SyncReport, SyncError>), Skipped(SkipReason) }
+pub enum SkipReason { Standby, NoUser, FirstSyncNotDone, Busy }
+pub async fn tick(pool: &PgPool, cfg: &YnabConfig) -> Tick;
+pub fn start(pool: PgPool, cfg: YnabConfig);                    // tokio interval; first tick after one interval
+```
+
+### Frontend modules (F, module exports)
+
+| Module | Exports |
+| --- | --- |
+| `lib/budget/splits.js` | `expandSplits(transactions)` -> rows, one per part for split rows (part kind `transfer` when the part has `transfer_account_id`); `splitError(amountCents, splits)` -> `null` or the D-15 text |
+| `lib/budget/groups.js` | `groupEnvelopeRows(rows, groups)` -> `[{group: {id, name} \| null, rows}]` (D-29) |
+| `lib/budget/allocations.js` | `indexAllocations(rows)` -> `Map(envelope_id -> amount_cents)`; `barReference({limitCents, allocationCents, baselineCents})` -> `{cents, source: "limit" \| "assigned" \| "avg"} \| null` (D-21) |
+| `lib/budget/budgetStore.js`, `lib/budget/localBudgetStore.js` | new: `listCategoryGroups(userId)`, `createCategoryGroup(userId, group)`, `updateCategoryGroup(id, patch)`, `listAllocations(userId, month)`; changed: `createTransaction` and `updateTransaction` accept `splits`; `listMonth` rows carry `splits` |
+| `lib/budget/syncStore.js` | `getSyncStatus()` -> `SyncStatus \| null` (404 -> `null`); `runSync({replace})` -> `SyncReport` |
+| `components/budget/SyncPanel.jsx` | `SyncPanel({C, font, onSynced, onToast})` |
+| `components/budget/SplitEditor.jsx` | `SplitEditor({C, font, amountCents, envelopes, accounts, value, onChange})` |
+
+### Existing public interfaces and what callers observe
+
+| Interface | Observable today | Change |
+| --- | --- | --- |
+| `GET /api/envelopes` | Array of `{id, user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents, created_at}`; order `sort_order, created_at` | Rows gain `group_id` (D-16) |
+| `POST /api/envelopes`, `PATCH /api/envelopes/{id}` | Partial body; `null` clears `icon`, `linked_account_id`, `limit_cents`; unknown fields ignored; foreign key error 400 `unknown reference` | Accept `group_id`; `null` clears it (D-16) |
+| `GET /api/transactions` (3 filters) | Rows `{id, user_id, account_id, date, amount_cents, payee, note, envelope_id, transfer_account_id, kind, cleared, import_hash, created_at}`; `month` order `date desc, created_at desc`; `kind=starting` and `account_id&through` unordered; 400 `month must be YYYY-MM`, 400 `give month, or kind=starting, or account_id and through` | Every row gains `splits` (D-15) |
+| `POST /api/transactions` | 201 row; defaults `kind` `normal`, `cleared` false | Accepts `splits`; 400 split texts (D-15) |
+| `PATCH /api/transactions/{id}` | Partial; `null` clears nullable fields; 404 | Accepts `splits` (array replaces; `[]` or `null` removes) (D-15) |
+| `DELETE /api/transactions/{id}` | 204; 404 | Parts are deleted with the parent (D-14) |
+| `POST /api/transactions/import` | `{inserted, skipped}`; at most 1000 rows; all or nothing; unknown fields ignored | none: `splits` in a row is ignored as an unknown field |
+| `DELETE /api/accounts/{id}/transactions` | `{deleted}` = parent rows removed | none |
+| `GET /api/budget/monthly-totals` | `[{envelope_id, month, total_cents}]`, unordered, `kind='normal'` only | A row with parts counts its parts by part envelope (D-14) |
+| `GET /api/budget/account-totals` | `[{account_id, total_cents}]`, both ends of `kind='transfer'` | Parts with `transfer_account_id` count on that account (D-14) |
+| Error body | `{"error": "<text>"}`; statuses 400, 401, 403, 404, 409, 500, 503 | 502 added, used only by `/api/sync/ynab` (D-11) |
+| `altitude-backend serve` | Starts with the existing variables | New optional variables; unchanged when they are unset (A1) |
+| SQL `budget_monthly_totals`, `budget_account_totals` | Signatures `(p_user uuid)`; columns as above | Bodies replaced in `0004` (D-14); signatures unchanged |
+| `budgetStore.js` / `localBudgetStore.js` | Function names, argument order, row shapes; `listMonth` sort; `monthlyTotals`/`accountTotals` grouping | New functions; rows carry `splits`; local totals count parts (D-14, D-24) |
+| BudgetView "By envelope" list | Flat list ordered by spent, descending; reference label `limit $x` or `avg $x` | Grouped by category group (D-29); label `assigned $x` added (D-21) |
+| BudgetView header buttons | Paycheck, Envelopes, Accounts, Import CSV, Add (cloud and local) | Cloud mode with sync on adds `Sync` (D-23) |
+
+## Decisions
+
+| D-n | Decision | Alternative rejected | Reason |
+| --- | --- | --- | --- |
+| D-1 | Backend code in `backend/src/ynab/` split by layer and by entity area (`map_*.rs`, `apply_*.rs`); the walking skeleton creates every area file, the later chains fill them. | One `ynab.rs` file | Parallel chains own separate files. |
+| D-2 | Links in `ynab_links (user_id, kind, ynab_id) -> altitude_id`, plus `payee_ynab_id` for transaction and subtransaction links; no foreign key on `altitude_id`. | `ynab_id` columns on each table | Existing `select *` outputs stay unchanged (A18). |
+| D-3 | Payee names in `ynab_payees`; transactions get the name from it. | Payee name per transaction from the export | `TransactionSummaryBase` has `payee_id` and no payee name (S3-I245); deltas leave out payees that did not change. |
+| D-4 | One `ynab_sync_state` row per user: plan, `server_knowledge` (null until the first sync commits), last run outcome. | State in `app_state` JSON | `app_state` is the client's workspace; last write wins there. |
+| D-5 | Plan: `YNAB_PLAN_ID` when set; else the first sync calls `GET /plans` and requires exactly one plan. The stored plan id is used after that; a different `YNAB_PLAN_ID` gives 409 until a replace sync. | Always `GET /plans`; `default` or `last-used` | Fewer requests; A5 excludes `default` and `last-used`. |
+| D-6 | `POST {"replace": true}` is accepted at any time. It deletes the user's transactions (parts by cascade), allocations, envelopes, category groups, accounts, `ynab_links` and `ynab_payees`, sets `paychecks.splits` to `[]`, then imports the full export. A sync without `replace` needs a stored `server_knowledge`. | Replace only once | Recovery and plan change use the same path; `paychecks.splits` would name deleted accounts. |
+| D-7 | Each run sends one `GET /plans/{plan_id}`, with `last_knowledge_of_server` in delta mode. | Per-resource requests | A7; one request per run (S1-C18). |
+| D-8 | The run first checks `pg_is_in_recovery()` (standby: 503 or skip), then takes `pg_try_advisory_xact_lock(84211, hashtext(user_id::text))` in its transaction (busy: 409 or skip). | Lock across servers | Observed: the standby backend has its own read-only database, so it never syncs; the lock serializes runs on the primary (A4). |
+| D-9 | The transaction stays open during the YNAB request. Order in the transaction: lock, read state, fetch, map, apply, balance check, write state, commit. On failure: roll back, then write the error outcome in a new statement. | Session lock on a separate connection | One transaction saves `server_knowledge` with the data (A8). |
+| D-10 | Client timeout 60 s for the whole request; response body limit 128 MiB. | No limits | The server stops at 30 s (S1-C11); a bound keeps memory finite. |
+| D-11 | Error texts: `YNAB HTTP <status> (<id> <name>): <text>`; without `(<id> <name>)` when the body does not parse (K2). `<text>`: 401 `token invalid or revoked`; 429, or 403 with id `403.4`: `YNAB limit reached; try later`; 503 `retry later`; 404 `plan not found`; otherwise `detail` from the body, else `request failed`. Timeout `YNAB request timed out after 60 s`; transport `YNAB unreachable: <error without URL>`; body `YNAB response not understood: <serde text>`; size `YNAB response larger than 128 MiB`. All map to 502 through `ApiError::Upstream`. | Pass YNAB status codes through | A10; 502 says the upstream failed (ST-29). |
+| D-12 | A transfer pair is one Altitude row of `kind='transfer'`. The kept side is the one with `amount < 0`; with amount 0, the smaller YNAB id. The row is keyed by the kept side; both YNAB ids link to it. A transfer whose kept side is not in the export is mirrored from the other side (account and `transfer_account_id` swapped, amount negated). `envelope_id` comes from the kept side's category, else from the other side's. | Two rows | Q4. |
+| D-13 | When one side of a transfer is a subtransaction, the split part carries the transfer and the whole transaction on the other side gives no row (counted in `transfer_counterparts`), on either sign. | Outflow side always | The split parts must keep their sum (Q5); G4. |
+| D-14 | Split parts in `transaction_splits`; the parent keeps its amount and account. Totals: a row with parts counts its parts by part envelope; a part with `transfer_account_id` is a transfer (not income, not spending) and moves `-amount_cents` on that account. The parent's `envelope_id` comes from its own category (null when that category has no envelope, G6). | Parts as separate transactions | Q5; `budget_account_totals` stays correct. |
+| D-15 | Every transaction row in the API has `splits` (`[]` when not split), order `sort_order, id`. POST and PATCH accept `splits`: 2 to 100 parts, sum equal to `amount_cents`, parent `envelope_id` null, parent `transfer_account_id` null, parent `kind` `normal`. Texts: `a split needs 2 to 100 parts`, `split amounts must add up to amount_cents`, `a split transaction cannot have an envelope`, `a split transaction cannot be a transfer`, `a split transaction must be kind normal`. | Separate splits endpoint | One read gives the month view everything. |
+| D-16 | Category groups: table, API, `envelopes.group_id`. A YNAB group with `internal=true` gets no Altitude group; its non-internal categories get `group_id` null. `hidden` or `deleted` maps to `archived=true`. | Group name column on envelopes | Q6; sort and archive per group. |
+| D-17 | A category is a card payment category when its group name is `Credit Card Payments` and its name equals the name of a YNAB account of type `creditCard` or `lineOfCredit` (from the export, else from `Known.credit_accounts`). It becomes `kind='payment'` with `linked_account_id` of that account. This rule comes before the internal rule. Otherwise the category is `kind='normal'`. | No payment mapping | Q6; G1: the name is the only signal; a miss leaves a normal envelope. |
+| D-18 | `sort_order`: in replace mode the index in the export array; in delta mode a new row gets (current maximum for the user's table) + 1 + its index in the delta array, and an existing row keeps its value. | Sort by name | Q6 "sort order follows YNAB"; G2. |
+| D-19 | YNAB overwrites only mapped fields: accounts `name, kind, on_budget, archived`; groups `name, archived`; envelopes `name, group_id, kind, linked_account_id, archived`; transactions `account_id, date, amount_cents, payee, note, envelope_id, transfer_account_id, kind, cleared`; parts all fields. `icon`, `limit_cents`, `import_hash` and delta `sort_order` stay. A linked row deleted in Altitude is created again at the next YNAB change of that entity. | Lock synced rows | Q2: YNAB is the source of truth for rows it created. |
+| D-20 | Allocations: `budgeted != 0` upserts `(month, envelope)`; `budgeted == 0`, a deleted month category or a deleted month deletes it. Only envelopes linked to YNAB categories are touched; unlinked categories are counted in `months.skipped`. | Store zeros | An allocation means an assigned amount; zero falls back to the average. |
+| D-21 | Bar reference: `limit_cents`, else the month allocation, else `baselineFor`. Labels `limit $x`, `assigned $x`, `avg $x`. | Allocation before limit | The limit is the user's explicit setting and drives the over-limit warning. |
+| D-22 | Scheduler: `YNAB_SYNC_INTERVAL_MINUTES` (default 30, `0` off, valid `5..1440`); first tick one interval after start; a tick skips on standby, missing user, no first sync or busy; a failed run is stored and logged at `warn`; the next tick tries again. | Cron expression | A4; at most 2 requests per hour by default. |
+| D-23 | `/api/sync/ynab` answers 404 `not found` when the sync is off, the sync user does not exist, or the caller is another user; the frontend shows `Sync` only after a 200 from `GET`. | 403 | The feature is invisible to other users (A1). |
+| D-24 | Offline mode: `localBudgetStore.js` stores groups and parts (parts inline as `splits` on the transaction object) with the same validation texts; `listAllocations` returns `[]`; no sync. | Read-only splits offline | A21; the stores stay call-for-call mirrors (ST-37). |
+| D-25 | The deploy files pass the `YNAB_*` variables only in the last chain (`sync-api`), so the sync stays off in deployments until every area has landed. | Wire deploy first | Intermediate landings must not write partial data. |
+| D-26 | A transaction whose payee name equals `Starting Balance` exactly becomes `kind='starting'` with `envelope_id` null. | Prefix match | A14. |
+| D-27 | Parts from YNAB are stored as given; when the export has a parent and all of its parts and their sum differs from its amount, `split_sum_mismatches` counts it. API writes require an equal sum (D-15). | Refuse the sync | G3; one bad row must not block every sync. |
+| D-28 | The balance check compares only accounts present in the export and not deleted; the difference list is sorted by account name, then id. | Compare all linked accounts | G5. |
+| D-29 | The envelope list groups rows under category groups ordered by `sort_order, created_at`; rows with no group, and `Unassigned`, go under `Other` last; inside a group, rows keep the existing order (spent, descending); a group heading shows only when it has rows. | Group by name | Q6, A9. |
+| D-30 | Currency: `decimal_digits > 2` refuses the run with `YNAB plan currency <iso_code> uses <n> decimal digits; Altitude supports at most 2`; a null or absent `currency_format` refuses a replace run with `YNAB plan currency format is unknown` and is ignored in a delta run. | Convert other currencies | A11; S3-R22 allows null. |
+| D-31 | `months[].month` must match `YYYY-MM-01`; otherwise the run fails with `YNAB month not understood: <value>`. | Skip the month | A12; a silent skip loses rows (ST-28). |
+| D-32 | A deleted payee leaves `ynab_payees`; a payee whose name changed updates `payee` on every transaction and part whose link has that `payee_ynab_id`. | Stale payee text | D-3. |
+| D-33 | A transaction whose account has no link, or a part whose parent has no link, is skipped and counted (`transactions.skipped`, `transactions.splits_skipped`). A category id with no envelope link gives `envelope_id` null. | Fail the run | ST-28; internal categories have no envelope by design (A16). |
+| D-34 | Tests use a generic fake YNAB server (`backend/tests/fake_ynab/mod.rs`, Axum on `127.0.0.1:0`) that serves listed `(path and query, status, body)` answers and records each request path, query and `Authorization` header. | Mock trait in the client | No trait with one caller (ST-17); real HTTP is tested. |
+| D-35 | Account types: `checking`, `savings`, `cash` keep their name; `creditCard`, `lineOfCredit`, `otherLiability`, `mortgage`, `autoLoan`, `studentLoan`, `personalLoan`, `medicalDebt`, `otherDebt` map to `credit`; `otherAsset` to `savings`; any other value to `checking`, listed once in `accounts.unknown_types` (sorted). `closed` or `deleted` maps to `archived=true`. | Enum in the wire type | A13; an unknown type must not fail the parse (S3-I136 can grow). |
+| D-36 | Transaction fields: `memo` to `note`; `cleared` `cleared` or `reconciled` to `true`, any other value to `false`; `approved`, flags, `import_id`, `matched_transaction_id` and `debt_transaction_type` are not stored. | Store flags | A15. |
+
+## Testing
+
+| Component | Level | Tests | Full check runs |
+| --- | --- | --- | --- |
+| D | SQL schema tests in one rolled-back transaction | `database/tests/*.sql` | `sandbox/test-db.sh` |
+| Y | Unit (`wire.rs` against fixture JSON); integration against the fake server | `cargo test --lib ynab::wire`, `cargo test --test ynab_client` | `cargo test --locked` |
+| M | Unit, table-driven, no I/O | `cargo test --lib ynab::` | `cargo test --locked` |
+| S | Integration against a new sandbox database per test; sync runs against the fake server; scheduler `tick` without wall clock; scheduler loop and the 10 000-transaction run are `#[ignore]` (T3) | `cargo test --test ynab_apply*`, `--test ynab_sync*`, `--test ynab_scheduler` | `cargo test --locked`; T3: `cargo test --release -- --ignored` |
+| R | API tests through `common::spawn_with` and the fake server; end-to-end replace then delta with full fixtures | `cargo test --test sync_api`, `--test sync_e2e` | `cargo test --locked`, `deploy/smoke-test.sh` (sync off) |
+| B | API tests through `common::spawn` | `cargo test --test budget_groups`, `budget_allocations`, `budget_splits` | `cargo test --locked` |
+| F | Vitest unit tests for pure modules and stores (`api.js` `request` mocked with `vi.mock`); Testing Library component tests | `npx vitest run <file>` | `npm test`, `npm run build` |
+| Z | Architecture tests and lint configuration | `cargo test --test arch`, `npx vitest run src/lib/budget/arch.test.js` | `CHECK_T1` |
