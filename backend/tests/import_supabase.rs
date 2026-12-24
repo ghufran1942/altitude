@@ -12,10 +12,12 @@ use sqlx::PgPool;
 /// The parts of Supabase the v1 schema files need, then the files themselves.
 async fn fake_supabase(pool: &PgPool) {
     sqlx::raw_sql(
+        // Roles belong to the server, not the test's database, and the tests
+        // run in parallel: a check-then-create can race. Create, and accept
+        // "exists" (duplicate_object) or a lost race (unique_violation).
         "do $$ begin
-           if not exists (select from pg_roles where rolname = 'authenticated') then
-             create role authenticated nologin;
-           end if;
+           create role authenticated nologin;
+         exception when duplicate_object or unique_violation then null;
          end $$;
          create schema auth;
          create table auth.users (
