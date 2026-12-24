@@ -32,14 +32,13 @@ impl ChangeSet {
 /// Checks the currency, then maps in field order; the first error stops (R-063, D-30).
 pub fn map_plan(export: &PlanExport, known: &Known, mode: SyncMode) -> Result<ChangeSet, MapError> {
     let plan = &export.plan;
-    let full = mode == SyncMode::Replace;
-    check_currency(plan.currency_format.as_ref(), full)?;
+    check_currency(plan.currency_format.as_ref(), mode)?;
     Ok(ChangeSet {
         plan_id: plan.id.clone(),
         plan_name: plan.name.clone(),
         server_knowledge: export.server_knowledge,
-        accounts: map_accounts(plan, full),
-        categories: map_categories(plan, known, full),
+        accounts: map_accounts(plan, mode),
+        categories: map_categories(plan, known, mode),
         months: map_months(plan)?,
         transactions: map_transactions(plan, known),
     })

@@ -1,6 +1,6 @@
 //! Account mapping (pure).
 
-use crate::ynab::{money::cents_from_milliunits, wire::PlanDetail};
+use crate::ynab::{model::SyncMode, money::cents_from_milliunits, wire::PlanDetail};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,6 +9,18 @@ pub enum AccountKind {
     Savings,
     Cash,
     Credit,
+}
+
+impl AccountKind {
+    /// The `accounts.kind` value of this kind (R-157, D-39).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccountKind::Checking => "checking",
+            AccountKind::Savings => "savings",
+            AccountKind::Cash => "cash",
+            AccountKind::Credit => "credit",
+        }
+    }
 }
 
 /// One YNAB account. `sort_hint`: export index in replace mode, `None` in delta (D-18).
@@ -31,10 +43,11 @@ pub struct AccountChanges {
     pub rounded: u32,
 }
 
-/// Maps the plan's accounts (R-037 to R-041, D-35). `full` is true in replace mode.
-pub fn map_accounts(plan: &PlanDetail, full: bool) -> AccountChanges {
+/// Maps the plan's accounts (R-037 to R-041, D-35).
+pub fn map_accounts(plan: &PlanDetail, mode: SyncMode) -> AccountChanges {
     let mut changes = AccountChanges::default();
     let mut unknown = BTreeSet::new();
+    let replace = mode == SyncMode::Replace;
     for (index, account) in plan.accounts.iter().enumerate() {
         let (cents, rounded) = cents_from_milliunits(account.balance);
         if rounded {
@@ -58,7 +71,7 @@ pub fn map_accounts(plan: &PlanDetail, full: bool) -> AccountChanges {
             on_budget: account.on_budget,
             archived: account.closed || account.deleted,
             ynab_balance_cents: cents,
-            sort_hint: full.then_some(i32::try_from(index).unwrap_or(i32::MAX)),
+            sort_hint: replace.then_some(i32::try_from(index).unwrap_or(i32::MAX)),
         });
     }
     changes.unknown_types = unknown.into_iter().collect();
@@ -68,6 +81,7 @@ pub fn map_accounts(plan: &PlanDetail, full: bool) -> AccountChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ynab::model::SyncMode;
     use crate::ynab::wire::{Account, PlanDetail};
 
     fn account(id: &str, kind: &str) -> Account {
@@ -101,7 +115,7 @@ mod tests {
     }
 
     fn kind_of(kind: &str) -> AccountKind {
-        let out = map_accounts(&plan(vec![account("a", kind)]), true);
+        let out = map_accounts(&plan(vec![account("a", kind)]), SyncMode::Replace);
         assert_eq!(out.records.len(), 1);
         out.records[0].kind
     }
@@ -148,9 +162,9 @@ mod tests {
             account("c", "zeta"),
             account("d", "checking"),
         ]);
-        let out = map_accounts(&p, true);
+        let out = map_accounts(&p, SyncMode::Replace);
         assert_eq!(out.unknown_types, vec!["alpha", "zeta"]);
-        let none = map_accounts(&plan(vec![account("a", "cash")]), true);
+        let none = map_accounts(&plan(vec![account("a", "cash")]), SyncMode::Replace);
         assert!(none.unknown_types.is_empty());
     }
 
@@ -164,7 +178,10 @@ mod tests {
         let mut tracking = account("c", "checking");
         tracking.on_budget = false;
         let open = account("d", "checking");
-        let out = map_accounts(&plan(vec![deleted, closed, tracking, open]), true);
+        let out = map_accounts(
+            &plan(vec![deleted, closed, tracking, open]),
+            SyncMode::Replace,
+        );
         let archived: Vec<bool> = out.records.iter().map(|r| r.archived).collect();
         assert_eq!(archived, vec![true, true, false, false]);
         let on_budget: Vec<bool> = out.records.iter().map(|r| r.on_budget).collect();
@@ -180,7 +197,7 @@ mod tests {
         a.balance = 20005;
         let mut b = account("b", "checking");
         b.balance = -123930;
-        let out = map_accounts(&plan(vec![a, b]), true);
+        let out = map_accounts(&plan(vec![a, b]), SyncMode::Replace);
         assert_eq!(out.records[0].ynab_balance_cents, 2001);
         assert_eq!(out.records[1].ynab_balance_cents, -12393);
         assert_eq!(out.rounded, 1);
@@ -190,20 +207,45 @@ mod tests {
     #[test]
     fn map_accounts_sort_hint_is_index_in_replace_and_none_in_delta() {
         let p = plan(vec![account("a", "cash"), account("b", "cash")]);
-        let replace = map_accounts(&p, true);
+        let replace = map_accounts(&p, SyncMode::Replace);
         assert_eq!(replace.records[0].sort_hint, Some(0));
         assert_eq!(replace.records[1].sort_hint, Some(1));
-        let delta = map_accounts(&p, false);
+        let delta = map_accounts(&p, SyncMode::Delta);
         assert_eq!(delta.records[0].sort_hint, None);
         assert_eq!(delta.records[1].sort_hint, None);
+    }
+
+    // R-037 to R-041: delta maps every field as replace does, except the sort hint.
+    #[test]
+    fn map_accounts_delta_differs_from_replace_only_in_the_sort_hint() {
+        let mut closed = account("a", "zeta");
+        (closed.closed, closed.on_budget, closed.balance) = (true, false, 20005);
+        let mut deleted = account("b", "otherAsset");
+        deleted.deleted = true;
+        let p = plan(vec![closed, deleted, account("c", "creditCard")]);
+        let mut want = map_accounts(&p, SyncMode::Replace);
+        assert_eq!((want.rounded, want.unknown_types.len()), (1, 1));
+        for record in &mut want.records {
+            record.sort_hint = None;
+        }
+        assert_eq!(map_accounts(&p, SyncMode::Delta), want);
     }
 
     // R-041 empty input: no accounts gives no records, no types, no roundings.
     #[test]
     fn map_accounts_empty_plan_gives_empty_changes() {
-        let out = map_accounts(&plan(vec![]), true);
+        let out = map_accounts(&plan(vec![]), SyncMode::Replace);
         assert!(out.records.is_empty());
         assert!(out.unknown_types.is_empty());
         assert_eq!(out.rounded, 0);
+    }
+
+    // R-157, D-39: the stored value of each kind.
+    #[test]
+    fn account_kind_as_str_gives_the_stored_value() {
+        assert_eq!(AccountKind::Checking.as_str(), "checking");
+        assert_eq!(AccountKind::Savings.as_str(), "savings");
+        assert_eq!(AccountKind::Cash.as_str(), "cash");
+        assert_eq!(AccountKind::Credit.as_str(), "credit");
     }
 }
