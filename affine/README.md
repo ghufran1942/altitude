@@ -1,7 +1,7 @@
 # AFFiNE
 
 AFFiNE (notes, documents, whiteboards), self-hosted.
-The root `compose.yml` includes `affine/compose.yml`, so AFFiNE runs in one Compose project, `altitude`, with Altitude and the tunnel: `docker compose up -d` in the repository root starts all of them.
+The root `compose.yml` includes `affine/compose.yml`, so AFFiNE runs in one Compose project, `altitude`, with Altitude: `docker compose up -d` in the repository root starts both. The Cloudflare Tunnel runs on its own (`../tunnel/README.md`).
 AFFiNE still shares no network, database or settings with Altitude. Commands in this folder (`docker compose …`, `./restore.sh`, `./reset-password.sh`) act on AFFiNE's services only. Compose reports Altitude's containers as "orphan containers": that is expected. Never add `--remove-orphans`, because it deletes them. It uses the same backup script as Altitude: `../database/backup.sh`.
 
 `compose.yml` follows the official template of AFFiNE v0.27.4. Lines marked `CHANGED` differ from it:

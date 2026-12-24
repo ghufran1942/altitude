@@ -11,7 +11,7 @@
 # 5. Starts a rebuild of the search index: the dump marks the workspaces as
 #    indexed, but the new index is empty. Empties Redis (cache and job queues
 #    only), so the auto-indexer starts again at the first workspace.
-# 6. Starts AFFiNE again. Altitude and the tunnel are not touched.
+# 6. Starts AFFiNE again. Altitude is not touched.
 #
 # config/private.key is restored: the database holds data encrypted with it
 # (AI provider keys) and tokens signed with it. A different key is kept as
@@ -30,7 +30,7 @@ if [ -f .env ]; then
   done < .env
 fi
 
-# compose.yml shares the project "altitude" with Altitude and the tunnel.
+# compose.yml shares the project "altitude" with Altitude.
 # Altitude's containers are not in this file: do not warn about them.
 export COMPOSE_IGNORE_ORPHANS=true
 

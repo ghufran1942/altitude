@@ -1,5 +1,5 @@
 # AFFiNE (notes and documents), self-hosted. The root compose.yml includes
-# this file, so AFFiNE runs in one project with Altitude and the tunnel.
+# this file, so AFFiNE runs in one project with Altitude.
 # Based on the official template of AFFiNE v0.27.4:
 #   https://github.com/toeverything/AFFiNE/releases/download/v0.27.4/docker-compose.yml
 # Changes from it are marked "CHANGED". Setup and restore: README.md.

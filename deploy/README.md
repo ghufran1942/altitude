@@ -10,14 +10,15 @@ How to run Altitude's three blocks with Docker Compose: on the main server (loca
 
 ## Everything in one command
 
-The root `compose.yml` includes `deploy/compose.yml`, `affine/compose.yml` and `tunnel/compose.yml` as one Compose project, `altitude`. Each stack keeps its own `.env`. Make those first (this guide, `affine/README.md`, `tunnel/README.md`), then, in the repository root:
+The root `compose.yml` includes `deploy/compose.yml` and `affine/compose.yml` as one Compose project, `altitude`. Each stack keeps its own `.env`. Make those first (this guide and `affine/README.md`), then, in the repository root:
 
 ```bash
-cp .env.example .env                 # turns the tunnel on; leave it out on a machine with no tunnel
 docker compose up -d --build --wait
 ```
 
-The commands in this guide still work: `docker compose -f deploy/compose.yml …` acts on Altitude's services only. Compose then reports AFFiNE and the tunnel as "orphan containers". That is expected. **Never add `--remove-orphans` to them:** it deletes the AFFiNE and tunnel containers.
+The Cloudflare Tunnel is not in the root file. Start it on its own, on the main server only: `docker compose -f tunnel/compose.yml up -d`. See `tunnel/README.md`.
+
+The commands in this guide still work: `docker compose -f deploy/compose.yml …` acts on Altitude's services only. Compose then reports AFFiNE as "orphan containers". That is expected. **Never add `--remove-orphans` to them:** it deletes the AFFiNE containers.
 
 ## Main server (local)
 
