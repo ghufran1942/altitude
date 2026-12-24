@@ -2,13 +2,13 @@ name: ci
 
 # Owned by the integrator agent (/devteam:init fits it to the project's toolchain).
 #   t1    every push: the full check (CHECK_T1 from .devteam/config)
-#   t2    integration/** and the default branch: audit, secret scan, coverage,
+#   t2    integration/**, budget-v2 and the default branch: audit, secret scan, coverage,
 #         mutation testing of changed files. Landing waits for it when CI_GATE=1.
 #   steps integration/**: the t0 check at every step commit
-#   t3    scheduled: performance and wall-clock tests, full mutation run. Reports only.
+#   t3    nightly (runs from main's copy) and manual from budget-v2: performance and wall-clock tests, full mutation run. Reports only.
 on:
   push:
-    branches: [main, master, v2, 'chain/**', 'integration/**']
+    branches: [main, master, v2, budget-v2, 'chain/**', 'integration/**']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
           bash -c "${CHECK_T1:-$CHECK}"
 
   t2:
-    if: github.event_name != 'schedule' && (startsWith(github.ref_name, 'integration/') || github.ref_name == github.event.repository.default_branch)
+    if: github.event_name != 'schedule' && (startsWith(github.ref_name, 'integration/') || github.ref_name == 'budget-v2' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,10 +73,33 @@ jobs:
       - name: Dependency audit (backend)
         working-directory: backend
         run: cargo audit
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Licence check (backend)
+        working-directory: backend
+        run: cargo deny check licenses
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Test database (sandbox)
+        run: sandbox/run.sh
+      - name: Coverage floor (backend, G-21)
+        working-directory: backend
+        env:
+          # Floor = line coverage of budget-v2 when this step was added, rounded down to a multiple of 5.
+          # Measured 83.02% lines on budget-v2 c0ad8e7. Raise it with a new measurement (cargo llvm-cov --locked --summary-only).
+          COVERAGE_FLOOR: '80'
+        run: cargo llvm-cov --locked --fail-under-lines "$COVERAGE_FLOOR"
+      - uses: taiki-e/install-action@cargo-mutants
+      - name: Mutation testing of changed backend files (G-22)
+        working-directory: backend
+        run: |
+          git fetch --no-tags origin budget-v2:refs/remotes/origin/budget-v2 || true
+          git diff --relative=backend origin/budget-v2...HEAD -- . > "$RUNNER_TEMP/backend.diff"
+          # A missed mutant fails the job. An empty diff has no mutants to test.
+          # --in-place: a copy of backend/ alone does not build, the crate reads ../database. It edits the checkout, so keep this step last.
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/backend.diff" --no-shuffle -- --locked
 
   steps:
     if: github.event_name != 'schedule' && startsWith(github.ref_name, 'integration/')
@@ -102,7 +125,7 @@ jobs:
 
       - name: Check each step (t0)
         env:
-          DEFAULT: ${{ github.event.repository.default_branch }}
+          DEFAULT: budget-v2
         run: |
           set -a; . .devteam/config; set +a
           cmd="${CHECK_T0:-${CHECK_T1:-$CHECK}}"
@@ -144,4 +167,9 @@ jobs:
         run: |
           npm audit --audit-level=moderate
           cargo install cargo-audit --locked -q && (cd ../backend && cargo audit)
-          echo "t3: no slow tests exist yet"
+
+      - name: Test database (sandbox)
+        run: sandbox/run.sh
+      - name: Ignored backend tests (budget-v2)
+        working-directory: backend
+        run: cargo test --release --locked -- --ignored
