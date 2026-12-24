@@ -103,3 +103,6 @@ STALE_HOURS=24
 
 # Set if the default branch is not detected from origin/HEAD.
 # DEFAULT_BRANCH=main
+
+# Base branch for devteam: the v2 code lives here, not on main.
+DEFAULT_BRANCH=budget-v2
