@@ -139,3 +139,32 @@ Answer: **Ignore list, with reasons.**
 - An entry is removed when `backend/Cargo.lock` no longer holds the driver that pulls the crate in.
 - No dependency is upgraded. The chrono "unmaintained" warning (RUSTSEC-2026-0543) does not fail the job and is not listed.
 - Recorded in `guardrails.md` G-26 and `plan.md` Z08.
+
+## Addendum 2026-12-24: gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (35 lines from the skeleton and guardrails chains).
+
+**Q1.** `budget-v2` is not on `origin`. CI job t2 (G-22, Z06) diffs `origin/budget-v2...HEAD`, job `steps` (G-15) uses `budget-v2` as its base, and the Z07 push trigger (G-24) never fires. How does CI get `origin/budget-v2`?
+
+**Answer:** A human pushes `budget-v2` to `origin` before the next integration CI run. Done on 2026-12-24 (`b13febd`). G-15, G-22, G-24 and G-25 stay as designed.
+
+**Assumptions**
+
+- A25. No unresolved entry in `conflicts.md` affects this revision. K18 and K20 are already disposed in architecture.md.
+- A26. Z04: the first CI t2 run on `integration/ynab-sync` checks `backend/deny.toml`. No design change.
+- A27. The Z05 gap (COVERAGE_FLOOR 0) and the Z07 gap (no `budget-v2` push trigger) are stale: commits `bfceff5` and `85d6a0a` close them.
+- A28. The Y01 gaps are stale: Y05-Y07 replace Y01. The current `wire.rs` has `budgeted: i64`, required `internal: bool`, and no `date_from_text`.
+- A29. Wire field names are the S3 property names, with `r#type` for the JSON key `type`. architecture.md Interfaces lists the fields of every wire type as committed in Y05-Y07.
+- A30. Wire fields follow the S3 required and nullable flags (ST-07). `#[serde(default)]` is on the PlanDetail arrays (K18) and on `Month.categories`: an absent array in a delta month is empty.
+- A31. `Payee.categorization` and `Payee.default_category_id` stay unmodelled, because no requirement reads them. `Account.cleared_balance` stays parsed and unused.
+- A32. architecture.md adds `ErrorResponse { error: ErrorDetail }` to wire.rs, created in Y03. It parses a non-2xx body leniently (D-11, K2).
+- A33. R-019: the wire tests prove a serde error. Y02 proves the mapping to `YnabError::Parse` with the prefix `YNAB response not understood: `. The serde text after the prefix is not part of the contract.
+- A34. `Month.month` is `NaiveDate`. `map_months` passes the `YYYY-MM-DD` text to `Month::from_ynab`, which refuses a day other than `01` (R-036) and a month `00` or `13` (new edge-case row).
+- A35. Interfaces states the committed forms: `Month::from_ynab(&str) -> Result<Month, MapError>` with a private field, and `pub fn as_str(&self) -> &str` added in M09; `LinkKind::as_str()` returns the `ynab_links.kind` check values, tested in S01; `MapError` derives `Debug, Clone, PartialEq` with `thiserror` Display texts from R-034 to R-036, and `<n>` is plain decimal.
+- A36. The record and `*Changes` field names are as committed in M02, with `sort_hint: Option<i32>` to match the `int` column `sort_order`.
+- A37. ST-15 wins over the `full: bool` signature: `check_currency`, `map_accounts` and `map_categories` take `mode: SyncMode`. A new M step changes `money.rs`, `map_accounts.rs` and `map.rs` before M07.
+- A38. D-30 wins over R-063: `map_plan` checks `decimal_digits` in both modes and accepts a null format in delta mode only. R-063 is reworded to match D-30.
+- A39. `AccountKind::as_str()` returns `checking`, `savings`, `cash` or `credit`. It is added in the same M step as A37, and S02 uses it.
+- A40. R-041 for groups and categories, and R-062 for categories, months and transactions, are already covered by M07, M03 and M09.
+- A41. Unit tests stay inside the product files (`wire.rs`, `model.rs`, `map*.rs`), as the architecture Testing table says. Only fixtures and `backend/tests/` files are locked. The chain review checks that the implementer did not change tester-written test functions.
+- A42. G-06 stays as written: it matches `_currency` and `_formatted` anywhere in `wire.rs`. Test names and comments avoid those substrings.
