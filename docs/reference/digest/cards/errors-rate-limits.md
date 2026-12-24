@@ -2,11 +2,11 @@
 
 HTTP status, error IDs and names; request budget per token.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 Open entries in `conflicts.md`:
 
-- K2: S1-I21 and S1-I40 error bodies are not valid JSON as printed.
+- K2: S1-I21 and S1-I40 error bodies are not valid JSON as printed; S3-I56 to S3-I60 give the schema.
 - K4: S1-R21 says "forbidden"; the status is 429 (S1-I32, S1-I40); 403 is used for other cases (S1-I27, S1-X08).
 
 ## Items
@@ -33,3 +33,11 @@ Open entries in `conflicts.md`:
 - S1-X15 (constraint): YNAB sets and enforces limits on API use at its sole discretion and they may change; any attempt to circumvent those limitations is a violation of the terms.
 - S1-I21 (interface): Error responses have an HTTP status code other than `20X` and a body with an error object, verbatim: `{"error": {"id": "123" "name": "error_name" "detail": "Error detail"}}` (source shows no commas between members).
 - S2-I4 (interface): Error response body: `Type: object` with field `error` (`Type: ErrorDetail`, `required`); ErrorDetail fields are collapsed in the snapshot
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-I56 (interface): Schema `ErrorResponse`: `{"type": "object"}`, required `["error"]`; `error` `{"$ref": "ErrorDetail"}` required
+- S3-I57 (interface): Schema `ErrorDetail`: `{"type": "object"}`; required `["detail", "id", "name"]`; properties: id, name, detail
+- S3-I58 (interface): `ErrorDetail.id`: `{"type": "string"}`; required: yes; nullable: no; description: none
+- S3-I59 (interface): `ErrorDetail.name`: `{"type": "string"}`; required: yes; nullable: no; description: none
+- S3-I60 (interface): `ErrorDetail.detail`: `{"type": "string"}`; required: yes; nullable: no; description: none

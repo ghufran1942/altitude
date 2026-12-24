@@ -2,7 +2,7 @@
 
 Read before any YNAB API call.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 ## Items
 
@@ -31,3 +31,17 @@ Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (ver
 - S1-R17 (required): Always anticipate that errors or exceptions (connection problems, complete outage) may occur and build in accommodations for them.
 - S1-R18 (required): Use the most specific request possible, e.g. request a single category from `/plans/{plan_id}/categories/{category_id}` rather than all categories.
 - S1-C01 (constant): API support contact: api@ynab.com; "we may need up to a week to respond"; support is limited and does not include detailed coding assistance.
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-C1 (constant): `openapi`: `3.1.1`; `info.version`: `1.95.0`; `info.title`: `YNAB API Endpoints`
+- S3-R1 (required): "Our API uses a REST based design, leverages the JSON data format, and relies upon HTTPS for transport."
+- S3-R2 (required): "We respond with meaningful HTTP response codes and if an error occurs, we include error details in the response body."
+- S3-I1 (interface): "Read the [API Documentation](https://api.ynab.com) for more information about the API, including how to obtain an access token and how to use it to make requests."
+- S3-C2 (constant): Server base URL: `https://api.ynab.com/v1` (only entry of `servers`)
+- S3-I2 (interface): Top-level `security`: `[{"bearer": []}]`; no operation in `paths` declares its own `security`, so every operation uses scheme `bearer` (see `components.securitySchemes.bearer`)
+- S3-D1 (definition): Tag `User`: "The currently authenticated user"
+- S3-I3 (interface): `GET /user`; operationId `getUser`; tag `User`; summary "Get user"; description "Returns authenticated user information"; parameters: none; requestBody: none; responses (application/json): 200 "The user info" -> `UserResponse`
+- S3-I61 (interface): Schema `UserResponse`: `{"type": "object"}`, required `["data"]`; `data` `{"type": "object"}` required; `data.user` `{"$ref": "User"}` required
+- S3-I62 (interface): Schema `User`: `{"type": "object"}`; required `["id"]`; properties: id
+- S3-I63 (interface): `User.id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none

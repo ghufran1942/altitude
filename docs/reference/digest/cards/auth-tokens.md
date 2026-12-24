@@ -2,7 +2,7 @@
 
 Bearer token on every request; Personal Access Token for one account owner.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 ## Items
 
@@ -21,3 +21,8 @@ Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (ver
 - S1-C02 (constant): Personal Access Token lifetime: "This new token will not expire but can be revoked at any time from this same screen."
 - S1-X02 (constraint): Do not share the access token with anyone or ask for anyone else's access token; treat it with as much care as the main account password.
 - S1-X12 (constraint): Access tokens must be handled securely and never be exposed to a third party.
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-I2 (interface): Top-level `security`: `[{"bearer": []}]`; no operation in `paths` declares its own `security`, so every operation uses scheme `bearer` (see `components.securitySchemes.bearer`)
+- S3-I425 (interface): Security scheme `bearer`: `{"type": "http", "scheme": "bearer"}`; the header form is not written in this file

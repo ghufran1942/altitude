@@ -2,11 +2,11 @@
 
 Category and category group read and write; month-scoped category amounts.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 Open entries in `conflicts.md`:
 
-- K9: S2-I31 says amounts are for the current plan month though it takes {month}.
+- K9: S2-I31 says amounts are for the current plan month though it takes {month}; S3-R11 has the same sentence.
 - K15: S2-I23 example body is `{"category": null}` though `category` is required.
 
 ## Items
@@ -37,3 +37,67 @@ Open entries in `conflicts.md`:
 - S1-I74 (interface): `POST /plans/{plan_id}/categories`, `POST /plans/{plan_id}/category_groups` and `PATCH /plans/{plan_id}/category_groups/{category_group_id}` added.
 - S1-I76 (interface): Category responses expose the `goal_snoozed_at` timestamp.
 - S1-I84 (interface): `server_knowledge` removed from single category responses (`GET budgets/{budget_id}/months/{month}/categories/{category_id}`, `GET budgets/{budget_id}/categories/{category_id}`); these endpoints do not support delta requests.
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-D5 (definition): Tag `Categories`: "The categories for a plan, organized into category groups."
+- S3-R5 (required): Tag `Categories`: "Category amounts (assigned, activity, available) are specific to a month, and can be read and updated through the month-scoped category endpoints."
+- S3-I13 (interface): `GET /plans/{plan_id}/categories`; operationId `getCategories`; tag `Categories`; summary "Get all categories"; description "Returns all categories grouped by category group.  Amounts (assigned, activity, available, etc.) are specific to the current plan month (UTC)."; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `last_knowledge_of_server` (query, required: not set, `{"type": "integer", "format": "int64"}`, description S3-I6); requestBody: none; responses (application/json): 200 "The categories grouped by category group" -> `CategoriesResponse`; 404 "No categories were found" -> `ErrorResponse`
+- S3-R9 (required): `GET /plans/{plan_id}/categories` and `GET /plans/{plan_id}/categories/{category_id}` descriptions: "Amounts (assigned, activity, available, etc.) are specific to the current plan month (UTC)."
+- S3-I14 (interface): `POST /plans/{plan_id}/categories`; operationId `createCategory`; tag `Categories`; summary "Create a category"; description "Creates a new category"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I10); requestBody: required true, `application/json`, schema `PostCategoryWrapper`, description "The category to create."; `x-codegen-request-body-name`: `data`; responses (application/json): 201 "The category was successfully created" -> `SaveCategoryResponse`; 400 "The request could not be understood due to malformed syntax or validation error(s)." -> `ErrorResponse`
+- S3-I15 (interface): `GET /plans/{plan_id}/categories/{category_id}`; operationId `getCategoryById`; tag `Categories`; summary "Get a category"; description "Returns a single category.  Amounts (assigned, activity, available, etc.) are specific to the current plan month (UTC)."; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `category_id` (path, required: true, `{"type": "string"}`, description "The id of the category"); requestBody: none; responses (application/json): 200 "The requested category" -> `CategoryResponse`; 404 "The category was not found" -> `ErrorResponse`
+- S3-I16 (interface): `PATCH /plans/{plan_id}/categories/{category_id}`; operationId `updateCategory`; tag `Categories`; summary "Update a category"; description "Update a category"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `category_id` (path, required: true, `{"type": "string"}`, description "The id of the category"); requestBody: required true, `application/json`, schema `PatchCategoryWrapper`, description "The category to update"; `x-codegen-request-body-name`: `data`; responses (application/json): 200 "The category was successfully updated" -> `SaveCategoryResponse`; 400 "The request could not be understood due to malformed syntax or validation error(s)" -> `ErrorResponse`
+- S3-I17 (interface): Parameter `month` (in: path) description: "The plan month in ISO format (e.g. 2016-12-01) ("current" can also be used to specify the current calendar month (UTC))"; the same description is on 6 operations: `GET /plans/{plan_id}/months/{month}/categories/{category_id}`, `PATCH /plans/{plan_id}/months/{month}/categories/{category_id}`, `GET /plans/{plan_id}/months/{month}`, `GET /plans/{plan_id}/months/{month}/money_movements`, `GET /plans/{plan_id}/months/{month}/money_movement_groups`, `GET /plans/{plan_id}/months/{month}/transactions`
+- S3-R10 (required): `month` path parameter (plan month in ISO format, e.g. 2016-12-01): ""current" can also be used to specify the current calendar month (UTC)"
+- S3-I18 (interface): `GET /plans/{plan_id}/months/{month}/categories/{category_id}`; operationId `getMonthCategoryById`; tag `Categories`; summary "Get a category for a specific plan month"; description "Returns a single category for a specific plan month.  Amounts (assigned, activity, available, etc.) are specific to the current plan month (UTC)."; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `month` (path, required: true, `{"type": "string", "format": "date"}`, description S3-I17); `category_id` (path, required: true, `{"type": "string"}`, description "The id of the category"); requestBody: none; responses (application/json): 200 "The requested month category" -> `CategoryResponse`; 404 "The month category was not was found" -> `ErrorResponse`
+- S3-R11 (required): `GET /plans/{plan_id}/months/{month}/categories/{category_id}` description (operation also takes the `month` path parameter): "Returns a single category for a specific plan month.  Amounts (assigned, activity, available, etc.) are specific to the current plan month (UTC)."
+- S3-I19 (interface): `PATCH /plans/{plan_id}/months/{month}/categories/{category_id}`; operationId `updateMonthCategory`; tag `Categories`; summary "Update a category for a specific month"; description "Update a category for a specific month.  Only `budgeted` (assigned) amount can be updated."; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `month` (path, required: true, `{"type": "string", "format": "date"}`, description S3-I17); `category_id` (path, required: true, `{"type": "string"}`, description "The id of the category"); requestBody: required true, `application/json`, schema `PatchMonthCategoryWrapper`, description "The category to update.  Only `budgeted` (assigned) amount can be updated and any other fields specified will be ignored."; `x-codegen-request-body-name`: `data`; responses (application/json): 200 "The month category was successfully updated" -> `SaveCategoryResponse`; 400 "The request could not be understood due to malformed syntax or validation error(s)" -> `ErrorResponse`
+- S3-X1 (constraint): `PATCH /plans/{plan_id}/months/{month}/categories/{category_id}` description: "Only `budgeted` (assigned) amount can be updated."
+- S3-R12 (required): Request body description: "The category to update.  Only `budgeted` (assigned) amount can be updated and any other fields specified will be ignored."
+- S3-I138 (interface): Schema `CategoryResponse`: `{"type": "object"}`, required `["data"]`; `data` `{"type": "object"}` required; `data.category` `{"$ref": "Category"}` required
+- S3-I147 (interface): Schema `CategoryBase`: `{"type": "object"}`; required `["activity", "balance", "budgeted", "category_group_id", "deleted", "hidden", "internal", "id", "name"]`; properties: id, category_group_id, category_group_name, name, hidden, internal, original_category_group_id, note, budgeted, activity, balance, goal_type, goal_needs_whole_amount, goal_day, goal_cadence, goal_cadence_frequency, goal_creation_month, goal_target, goal_target_month, goal_target_date, goal_percentage_complete, goal_months_to_budget, goal_under_funded, goal_overall_funded, goal_overall_left, goal_snoozed_at, deleted
+- S3-I148 (interface): `CategoryBase.id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I149 (interface): `CategoryBase.category_group_id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I150 (interface): `CategoryBase.category_group_name`: `{"type": "string"}`; required: no; nullable: no; description: none
+- S3-I151 (interface): `CategoryBase.name`: `{"type": "string"}`; required: yes; nullable: no; description: none
+- S3-I152 (interface): `CategoryBase.hidden`: `{"type": "boolean"}`; required: yes; nullable: no; description: "Whether or not the category is hidden"
+- S3-I153 (interface): `CategoryBase.internal`: `{"type": "boolean"}`; required: yes; nullable: no; description: "Whether or not the category is internal"
+- S3-I154 (interface): `CategoryBase.original_category_group_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: "DEPRECATED: No longer used.  Value will always be null."
+- S3-R28 (required): `CategoryBase.original_category_group_id`: "DEPRECATED: No longer used.  Value will always be null."
+- S3-I155 (interface): `CategoryBase.note`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I156 (interface): `CategoryBase.budgeted`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "Assigned (budgeted) amount in milliunits format"
+- S3-D21 (definition): `CategoryBase.budgeted`: "Assigned (budgeted) amount in milliunits format"
+- S3-I157 (interface): `CategoryBase.activity`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "Activity amount in milliunits format"
+- S3-D22 (definition): `CategoryBase.activity`: "Activity amount in milliunits format"
+- S3-I158 (interface): `CategoryBase.balance`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "Available balance in milliunits format"
+- S3-D23 (definition): `CategoryBase.balance`: "Available balance in milliunits format"
+- S3-I174 (interface): `CategoryBase.deleted`: `{"type": "boolean"}`; required: yes; nullable: no; description: "Whether or not the category has been deleted.  Deleted categories will only be included in delta requests."
+- S3-R34 (required): `CategoryBase.deleted`: "Deleted categories will only be included in delta requests."
+- S3-I175 (interface): Schema `Category`: `{"allOf": [{"$ref": "CategoryBase"}, {"type": "object"}]}`; allOf[1] properties: balance_formatted, balance_currency, activity_formatted, activity_currency, budgeted_formatted, budgeted_currency, goal_target_formatted, goal_target_currency, goal_under_funded_formatted, goal_under_funded_currency, goal_overall_funded_formatted, goal_overall_funded_currency, goal_overall_left_formatted, goal_overall_left_currency
+- S3-I176 (interface): `Category.balance_formatted`: `{"type": "string"}`; required: no; nullable: no; description: "Available balance of the category formatted in the plan's currency format"
+- S3-I177 (interface): `Category.balance_currency`: `{"type": "number", "format": "double"}`; required: no; nullable: no; description: "Available balance of the category as a decimal currency amount"
+- S3-I178 (interface): `Category.activity_formatted`: `{"type": "string"}`; required: no; nullable: no; description: "Activity of the category formatted in the plan's currency format"
+- S3-I179 (interface): `Category.activity_currency`: `{"type": "number", "format": "double"}`; required: no; nullable: no; description: "Activity of the category as a decimal currency amount"
+- S3-I180 (interface): `Category.budgeted_formatted`: `{"type": "string"}`; required: no; nullable: no; description: "Assigned (budgeted) amount of the category formatted in the plan's currency format"
+- S3-I181 (interface): `Category.budgeted_currency`: `{"type": "number", "format": "double"}`; required: no; nullable: no; description: "Assigned (budgeted) amount of the category as a decimal currency amount"
+- S3-I182 (interface): `Category.goal_target_formatted`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: "The goal target amount formatted in the plan's currency format"
+- S3-I183 (interface): `Category.goal_target_currency`: `{"type": ["number", "null"], "format": "double"}`; required: no; nullable: yes; description: "The goal target amount as a decimal currency amount"
+- S3-I184 (interface): `Category.goal_under_funded_formatted`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: "The goal underfunded amount formatted in the plan's currency format"
+- S3-I185 (interface): `Category.goal_under_funded_currency`: `{"type": ["number", "null"], "format": "double"}`; required: no; nullable: yes; description: "The goal underfunded amount as a decimal currency amount"
+- S3-I186 (interface): `Category.goal_overall_funded_formatted`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: "The total amount funded towards the goal formatted in the plan's currency format"
+- S3-I187 (interface): `Category.goal_overall_funded_currency`: `{"type": ["number", "null"], "format": "double"}`; required: no; nullable: yes; description: "The total amount funded towards the goal as a decimal currency amount"
+- S3-I188 (interface): `Category.goal_overall_left_formatted`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: "The amount of funding still needed to complete the goal formatted in the plan's currency format"
+- S3-I189 (interface): `Category.goal_overall_left_currency`: `{"type": ["number", "null"], "format": "double"}`; required: no; nullable: yes; description: "The amount of funding still needed to complete the goal as a decimal currency amount"
+- S3-I190 (interface): Schema `SaveCategoryResponse`: `{"type": "object"}`, required `["data"]`; `data` `{"type": "object"}` required; `data.category` `{"$ref": "Category"}` required; `data.server_knowledge` `{"type": "integer", "format": "int64"}` required "The knowledge of the server"
+- S3-I293 (interface): Schema `PostCategoryWrapper`: `{"type": "object"}`, required `["category"]`; `category` `{"$ref": "NewCategory"}` required
+- S3-I294 (interface): Schema `PatchCategoryWrapper`: `{"type": "object"}`, required `["category"]`; `category` `{"$ref": "ExistingCategory"}` required
+- S3-I295 (interface): Schema `SaveCategory`: `{"type": "object"}`; properties: name, note, category_group_id, goal_target, goal_target_date, goal_needs_whole_amount, goal_frequency
+- S3-I296 (interface): `SaveCategory.name`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I297 (interface): `SaveCategory.note`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I298 (interface): `SaveCategory.category_group_id`: `{"type": "string", "format": "uuid"}`; required: no; nullable: no; description: "The id of the category group to which this category belongs.  An internal category group may not be specified."
+- S3-X20 (constraint): `SaveCategory.category_group_id`: "An internal category group may not be specified."
+- S3-I303 (interface): Schema `ExistingCategory`: `{"allOf": [{"$ref": "SaveCategory"}, {"type": "object"}]}`
+- S3-I304 (interface): Schema `NewCategory`: `{"allOf": [{"$ref": "SaveCategory"}, {}]}`; allOf[1] required `["name", "category_group_id"]`
+- S3-I305 (interface): Schema `PatchMonthCategoryWrapper`: `{"type": "object"}`, required `["category"]`; `category` `{"$ref": "SaveMonthCategory"}` required
+- S3-I306 (interface): Schema `SaveMonthCategory`: `{"type": "object"}`; required `["budgeted"]`; properties: budgeted
+- S3-I307 (interface): `SaveMonthCategory.budgeted`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "Assigned (budgeted) amount in milliunits format"

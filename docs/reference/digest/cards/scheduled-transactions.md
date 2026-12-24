@@ -2,11 +2,11 @@
 
 Scheduled transaction read and write.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 Open entries in `conflicts.md`:
 
-- K16: `frequency` values are not enumerated (only "never" shown).
+- K16: resolved for `frequency`: S3-I403 and S3-I344 list 13 values.
 
 ## Items
 
@@ -24,3 +24,76 @@ Open entries in `conflicts.md`:
 - S1-I81 (interface): `POST /plans/{plan_id}/scheduled_transactions` creates scheduled transactions.
 - S1-I78 (interface): `PUT` and `DELETE` `/plans/{plan_id}/scheduled_transactions/{scheduled_transaction_id}` added; scheduled transaction `subtransactions` include `payee_name` and `category_name`; category `goal_target` can be updated via `PATCH /plans/{plan_id}/categories/{category_id}`.
 - S2-X11 (constraint): Scheduled transactions (transactions with a future date) cannot be created on this endpoint.
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-D15 (definition): Tag `Scheduled Transactions`: "The scheduled transactions for a plan; upcoming and recurring transactions that have not yet been entered into an account."
+- S3-D16 (definition): Tag `Scheduled Transactions`: "Each has a frequency along with the first and next dates it will occur (date_first and date_next)."
+- S3-I51 (interface): `GET /plans/{plan_id}/scheduled_transactions`; operationId `getScheduledTransactions`; tag `Scheduled Transactions`; summary "Get all scheduled transactions"; description "Returns all scheduled transactions"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `last_knowledge_of_server` (query, required: not set, `{"type": "integer", "format": "int64"}`, description S3-I6); requestBody: none; responses (application/json): 200 "The list of requested scheduled transactions" -> `ScheduledTransactionsResponse`; 404 "No scheduled transactions were found" -> `ErrorResponse`
+- S3-I52 (interface): `POST /plans/{plan_id}/scheduled_transactions`; operationId `createScheduledTransaction`; tag `Scheduled Transactions`; summary "Create a scheduled transaction"; description "Creates a single scheduled transaction (a transaction with a future date)."; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); requestBody: required true, `application/json`, schema `PostScheduledTransactionWrapper`, description "The scheduled transaction to create"; `x-codegen-request-body-name`: `data`; responses (application/json): 201 "The scheduled transaction was successfully created" -> `ScheduledTransactionResponse`; 400 "The request could not be understood due to malformed syntax or validation error(s)." -> `ErrorResponse`
+- S3-D18 (definition): `POST /plans/{plan_id}/scheduled_transactions` description: "Creates a single scheduled transaction (a transaction with a future date)."
+- S3-I53 (interface): `GET /plans/{plan_id}/scheduled_transactions/{scheduled_transaction_id}`; operationId `getScheduledTransactionById`; tag `Scheduled Transactions`; summary "Get a scheduled transaction"; description "Returns a single scheduled transaction"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `scheduled_transaction_id` (path, required: true, `{"type": "string"}`, description "The id of the scheduled transaction"); requestBody: none; responses (application/json): 200 "The requested Scheduled Transaction" -> `ScheduledTransactionResponse`; 404 "The scheduled transaction was not found" -> `ErrorResponse`
+- S3-I54 (interface): `PUT /plans/{plan_id}/scheduled_transactions/{scheduled_transaction_id}`; operationId `updateScheduledTransaction`; tag `Scheduled Transactions`; summary "Update a scheduled transaction"; description "Updates a single scheduled transaction"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `scheduled_transaction_id` (path, required: true, `{"type": "string"}`, description "The id of the scheduled transaction"); requestBody: required true, `application/json`, schema `PutScheduledTransactionWrapper`, description "The scheduled transaction to update"; responses (application/json): 200 "The scheduled transaction was successfully updated" -> `ScheduledTransactionResponse`; 400 "The request could not be understood due to malformed syntax or validation error(s)" -> `ErrorResponse`
+- S3-I55 (interface): `DELETE /plans/{plan_id}/scheduled_transactions/{scheduled_transaction_id}`; operationId `deleteScheduledTransaction`; tag `Scheduled Transactions`; summary "Delete a scheduled transaction"; description "Deletes a scheduled transaction"; parameters: `plan_id` (path, required: true, `{"type": "string"}`, description S3-I5); `scheduled_transaction_id` (path, required: true, `{"type": "string"}`, description "The id of the scheduled transaction"); requestBody: none; responses (application/json): 200 "The scheduled transaction was successfully deleted" -> `ScheduledTransactionResponse`; 404 "The scheduled transaction was not found" -> `ErrorResponse`
+- S3-I326 (interface): Schema `ScheduledTransactionsResponse`: `{"type": "object"}`, required `["data"]`; `data` `{"type": "object"}` required; `data.scheduled_transactions` `{"type": "array", "items": {"$ref": "ScheduledTransactionDetail"}}` required; `data.server_knowledge` `{"type": "integer", "format": "int64"}` required "The knowledge of the server"
+- S3-I327 (interface): Schema `ScheduledTransactionResponse`: `{"type": "object"}`, required `["data"]`; `data` `{"type": "object"}` required; `data.scheduled_transaction` `{"$ref": "ScheduledTransactionDetail"}` required
+- S3-I328 (interface): Schema `PutScheduledTransactionWrapper`: `{"type": "object"}`, required `["scheduled_transaction"]`; `scheduled_transaction` `{"$ref": "SaveScheduledTransaction"}` required
+- S3-I329 (interface): Schema `PostScheduledTransactionWrapper`: `{"type": "object"}`, required `["scheduled_transaction"]`; `scheduled_transaction` `{"$ref": "SaveScheduledTransaction"}` required
+- S3-I330 (interface): Schema `SaveScheduledTransaction`: `{"type": "object"}`; required `["account_id", "date"]`; properties: account_id, date, amount, payee_id, payee_name, category_id, memo, flag_color, frequency
+- S3-I331 (interface): `SaveScheduledTransaction.account_id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I332 (interface): `SaveScheduledTransaction.date`: `{"type": "string", "format": "date"}`; required: yes; nullable: no; description: "The scheduled transaction date in ISO format (e.g. 2016-12-01).  This should be a future date no more than 5 years into the future."
+- S3-C21 (constant): `SaveScheduledTransaction.date`: "This should be a future date no more than 5 years into the future."
+- S3-I333 (interface): `SaveScheduledTransaction.amount`: `{"type": "integer", "format": "int64"}`; required: no; nullable: no; description: "The scheduled transaction amount in milliunits format."
+- S3-I334 (interface): `SaveScheduledTransaction.payee_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: "The payee for the scheduled transaction.  To create a transfer between two accounts, use the account transfer payee pointing to the target account.  Account transfer payees are specified as `transfer_payee_id` on the account resource."
+- S3-R71 (required): `SaveScheduledTransaction.payee_id`: "To create a transfer between two accounts, use the account transfer payee pointing to the target account."
+- S3-I335 (interface): `SaveScheduledTransaction.payee_name`: `{"maxLength": 200, "type": ["string", "null"]}`; required: no; nullable: yes; description: "The payee name for the the scheduled transaction.  If a `payee_name` value is provided and `payee_id` has a null value, the `payee_name` value will be used to resolve the payee by either (1) a payee with the same name or (2) creation of a new payee."
+- S3-C22 (constant): `SaveScheduledTransaction.payee_name`: `maxLength`: 200
+- S3-R72 (required): `SaveScheduledTransaction.payee_name`: "If a `payee_name` value is provided and `payee_id` has a null value, the `payee_name` value will be used to resolve the payee by either (1) a payee with the same name or (2) creation of a new payee."
+- S3-I336 (interface): `SaveScheduledTransaction.category_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: "The category for the scheduled transaction. Credit Card Payment categories are not permitted. Creating a split scheduled transaction is not currently supported."
+- S3-X28 (constraint): `SaveScheduledTransaction.category_id`: "Credit Card Payment categories are not permitted."
+- S3-X29 (constraint): `SaveScheduledTransaction.category_id`: "Creating a split scheduled transaction is not currently supported."
+- S3-I337 (interface): `SaveScheduledTransaction.memo`: `{"maxLength": 500, "type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-C23 (constant): `SaveScheduledTransaction.memo`: `maxLength`: 500
+- S3-I338 (interface): `SaveScheduledTransaction.flag_color`: `{"$ref": "TransactionFlagColor"}`; required: no; nullable: yes (by $ref); description: none
+- S3-I339 (interface): `SaveScheduledTransaction.frequency`: `{"$ref": "ScheduledTransactionFrequency"}`; required: no; nullable: no; description: none
+- S3-I340 (interface): Schema `ScheduledTransactionSummaryBase`: `{"type": "object"}`; required `["account_id", "amount", "date_first", "date_next", "deleted", "frequency", "id"]`; properties: id, date_first, date_next, frequency, amount, memo, flag_color, flag_name, account_id, payee_id, category_id, transfer_account_id, deleted
+- S3-I341 (interface): `ScheduledTransactionSummaryBase.id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I342 (interface): `ScheduledTransactionSummaryBase.date_first`: `{"type": "string", "format": "date"}`; required: yes; nullable: no; description: "The first date for which the Scheduled Transaction was scheduled."
+- S3-I343 (interface): `ScheduledTransactionSummaryBase.date_next`: `{"type": "string", "format": "date"}`; required: yes; nullable: no; description: "The next date for which the Scheduled Transaction is scheduled."
+- S3-I344 (interface): `ScheduledTransactionSummaryBase.frequency`: `{"type": "string", "enum": ["never", "daily", "weekly", "everyOtherWeek", "twiceAMonth", "every4Weeks", "monthly", "everyOtherMonth", "every3Months", "every4Months", "twiceAYear", "yearly", "everyOtherYear"]}`; required: yes; nullable: no; description: none
+- S3-I345 (interface): `ScheduledTransactionSummaryBase.amount`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "The scheduled transaction amount in milliunits format"
+- S3-I346 (interface): `ScheduledTransactionSummaryBase.memo`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I347 (interface): `ScheduledTransactionSummaryBase.flag_color`: `{"$ref": "TransactionFlagColor"}`; required: no; nullable: yes (by $ref); description: none
+- S3-I348 (interface): `ScheduledTransactionSummaryBase.flag_name`: `{"$ref": "TransactionFlagName"}`; required: no; nullable: yes (by $ref); description: none
+- S3-I349 (interface): `ScheduledTransactionSummaryBase.account_id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I350 (interface): `ScheduledTransactionSummaryBase.payee_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: none
+- S3-I351 (interface): `ScheduledTransactionSummaryBase.category_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: none
+- S3-I352 (interface): `ScheduledTransactionSummaryBase.transfer_account_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: "If a transfer, the account_id which the scheduled transaction transfers to"
+- S3-D43 (definition): `ScheduledTransactionSummaryBase.transfer_account_id`: "If a transfer, the account_id which the scheduled transaction transfers to"
+- S3-I353 (interface): `ScheduledTransactionSummaryBase.deleted`: `{"type": "boolean"}`; required: yes; nullable: no; description: "Whether or not the scheduled transaction has been deleted.  Deleted scheduled transactions will only be included in delta requests."
+- S3-R73 (required): `ScheduledTransactionSummaryBase.deleted`: "Deleted scheduled transactions will only be included in delta requests."
+- S3-I354 (interface): Schema `ScheduledTransactionSummary`: `{"allOf": [{"$ref": "ScheduledTransactionSummaryBase"}, {"type": "object"}]}`; allOf[1] properties: amount_formatted, amount_currency
+- S3-I355 (interface): `ScheduledTransactionSummary.amount_formatted`: `{"type": "string"}`; required: no; nullable: no; description: "The scheduled transaction amount formatted in the plan's currency format"
+- S3-I356 (interface): `ScheduledTransactionSummary.amount_currency`: `{"type": "number", "format": "double"}`; required: no; nullable: no; description: "The scheduled transaction amount as a decimal currency amount"
+- S3-I357 (interface): Schema `ScheduledTransactionDetail`: `{"allOf": [{"$ref": "ScheduledTransactionSummary"}, {"type": "object"}]}`; allOf[1] required `["account_name", "subtransactions"]`; allOf[1] properties: account_name, payee_name, category_name, subtransactions
+- S3-I358 (interface): `ScheduledTransactionDetail.account_name`: `{"type": "string"}`; required: yes; nullable: no; description: none
+- S3-I359 (interface): `ScheduledTransactionDetail.payee_name`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I360 (interface): `ScheduledTransactionDetail.category_name`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: "The name of the category.  If a split scheduled transaction, this will be 'Split'."
+- S3-R74 (required): `ScheduledTransactionDetail.category_name`: "If a split scheduled transaction, this will be 'Split'."
+- S3-I361 (interface): `ScheduledTransactionDetail.subtransactions`: `{"type": "array", "items": {"$ref": "ScheduledSubTransaction"}}`; required: yes; nullable: no; description: "If a split scheduled transaction, the subtransactions."
+- S3-I362 (interface): Schema `ScheduledSubTransactionBase`: `{"type": "object"}`; required `["amount", "deleted", "id", "scheduled_transaction_id"]`; properties: id, scheduled_transaction_id, amount, memo, payee_id, payee_name, category_id, category_name, transfer_account_id, deleted
+- S3-I363 (interface): `ScheduledSubTransactionBase.id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I364 (interface): `ScheduledSubTransactionBase.scheduled_transaction_id`: `{"type": "string", "format": "uuid"}`; required: yes; nullable: no; description: none
+- S3-I365 (interface): `ScheduledSubTransactionBase.amount`: `{"type": "integer", "format": "int64"}`; required: yes; nullable: no; description: "The scheduled subtransaction amount in milliunits format"
+- S3-I366 (interface): `ScheduledSubTransactionBase.memo`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I367 (interface): `ScheduledSubTransactionBase.payee_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: none
+- S3-I368 (interface): `ScheduledSubTransactionBase.payee_name`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I369 (interface): `ScheduledSubTransactionBase.category_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: none
+- S3-I370 (interface): `ScheduledSubTransactionBase.category_name`: `{"type": ["string", "null"]}`; required: no; nullable: yes; description: none
+- S3-I371 (interface): `ScheduledSubTransactionBase.transfer_account_id`: `{"type": ["string", "null"], "format": "uuid"}`; required: no; nullable: yes; description: "If a transfer, the account_id which the scheduled subtransaction transfers to"
+- S3-I372 (interface): `ScheduledSubTransactionBase.deleted`: `{"type": "boolean"}`; required: yes; nullable: no; description: "Whether or not the scheduled subtransaction has been deleted. Deleted scheduled subtransactions will only be included in delta requests."
+- S3-R75 (required): `ScheduledSubTransactionBase.deleted`: "Deleted scheduled subtransactions will only be included in delta requests."
+- S3-I373 (interface): Schema `ScheduledSubTransaction`: `{"allOf": [{"$ref": "ScheduledSubTransactionBase"}, {"type": "object"}]}`; allOf[1] properties: amount_formatted, amount_currency
+- S3-I374 (interface): `ScheduledSubTransaction.amount_formatted`: `{"type": "string"}`; required: no; nullable: no; description: "The scheduled subtransaction amount formatted in the plan's currency format"
+- S3-I375 (interface): `ScheduledSubTransaction.amount_currency`: `{"type": "number", "format": "double"}`; required: no; nullable: no; description: "The scheduled subtransaction amount as a decimal currency amount"
+- S3-I403 (interface): Schema `ScheduledTransactionFrequency`: `{"type": "string", "enum": ["never", "daily", "weekly", "everyOtherWeek", "twiceAMonth", "every4Weeks", "monthly", "everyOtherMonth", "every3Months", "every4Months", "twiceAYear", "yearly", "everyOtherYear"]}`; description "The scheduled transaction frequency"

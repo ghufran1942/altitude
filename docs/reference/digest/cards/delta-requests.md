@@ -2,11 +2,12 @@
 
 Incremental sync with `server_knowledge` and `last_knowledge_of_server`.
 
-Sources: `sources/S1.md`, `sources/S2.md`. Line format: item ID, kind, text (verbatim from the source digest).
+Sources: `sources/S1.md`, `sources/S2.md`, `sources/S3.md`. Line format: item ID, kind, text (verbatim from the source digest).
 
 Open entries in `conflicts.md`:
 
-- K14: S1-I37 and S1-I75 list money movements as delta resources; S2-I46 and S2-I48 show no query parameters.
+- K14: S1-I37 and S1-I75 list money movements as delta resources; S2-I46 and S2-I48 show no query parameters; S3-I32 to S3-I35 have no `last_knowledge_of_server` either.
+- K19: `HybridTransactionsResponse.data.server_knowledge` is optional (S3-I213); other list responses require it.
 
 ## Items
 
@@ -22,3 +23,8 @@ Open entries in `conflicts.md`:
 - S1-I84 (interface): `server_knowledge` removed from single category responses (`GET budgets/{budget_id}/months/{month}/categories/{category_id}`, `GET budgets/{budget_id}/categories/{category_id}`); these endpoints do not support delta requests.
 - S1-I75 (interface): `GET /plans/{plan_id}/money_movements` and `GET /plans/{plan_id}/money_movement_groups` added, supporting Delta Requests; all `budget_id` parameter names changed to `plan_id`.
 - S1-X27 (constraint): `PATCH` payee accepts `hidden`, `categorization`, `default_category_id`; `default_category_id` is used only with `categorization` `fixed` and must be Ready to Assign or a visible non-credit-card-payment category; transfer payees cannot be hidden or recategorized; deleted payees can no longer be updated, even with `last_knowledge_of_server`.
+
+## Items from S3 (OpenAPI specification `api-1.json`)
+
+- S3-I6 (interface): Parameter `last_knowledge_of_server` (in: query) description: "The starting server knowledge.  If provided, only entities that have changed since `last_knowledge_of_server` will be included."; the same description is on 11 operations: `GET /plans/{plan_id}`, `GET /plans/{plan_id}/accounts`, `GET /plans/{plan_id}/categories`, `GET /plans/{plan_id}/payees`, `GET /plans/{plan_id}/months`, `GET /plans/{plan_id}/transactions`, `GET /plans/{plan_id}/accounts/{account_id}/transactions`, `GET /plans/{plan_id}/categories/{category_id}/transactions`, `GET /plans/{plan_id}/payees/{payee_id}/transactions`, `GET /plans/{plan_id}/months/{month}/transactions`, `GET /plans/{plan_id}/scheduled_transactions`
+- S3-R8 (required): `last_knowledge_of_server` (int64; the starting server knowledge): "If provided, only entities that have changed since `last_knowledge_of_server` will be included."
