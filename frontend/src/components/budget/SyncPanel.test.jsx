@@ -3,11 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api.js";
 import { fmtDeadline } from "../../lib/dates.js";
-import { getSyncStatus, runSync } from "../../lib/budget/syncStore.js";
+import { runSync } from "../../lib/budget/syncStore.js";
 import { themeFor } from "../../theme/tokens.js";
 import { SyncPanel } from "./SyncPanel.jsx";
 
-vi.mock("../../lib/budget/syncStore.js", () => ({ getSyncStatus: vi.fn(), runSync: vi.fn() }));
+// vi.fn handles every promise that it returns. The module export hands out a
+// derived promise, so that an unhandled rejection of getSyncStatus fails the run.
+const getSyncStatus = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/budget/syncStore.js", () => ({
+  getSyncStatus: () => getSyncStatus().then((status) => status),
+  runSync: vi.fn(),
+}));
 
 // S1-R25, verbatim.
 const DISCLAIMER =
@@ -115,6 +121,32 @@ const syncButton = () => screen.findByRole("button", { name: "Sync now" });
 
 // R-167: two clicks in one act, so React draws nothing between them.
 const clickTwice = (button) => act(async () => { button.click(); button.click(); });
+
+const text = () => oneLine(document.body.textContent);
+function expectNoSyncControls() {
+  expect(screen.queryByRole("button", { name: "Sync now" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Replace and sync" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+}
+
+// R-174: a failed status read, on mount or after a Sync now run.
+const READ_ERROR = "internal error";
+async function failOnMount() {
+  const read = deferred();
+  const panel = renderPanel(read.promise);
+  await act(async () => read.reject(new ApiError(500, READ_ERROR)));
+  return panel;
+}
+const failAfterRun = (failure) => async () => {
+  if (failure) runSync.mockRejectedValue(failure);
+  const panel = renderPanel(after);
+  const button = await syncButton();
+  const read = deferred();
+  getSyncStatus.mockReturnValue(read.promise);
+  await panel.user.click(button);
+  await act(async () => read.reject(new ApiError(500, READ_ERROR)));
+  return panel;
+};
 
 beforeEach(() => {
   vi.mocked(getSyncStatus).mockReset();
@@ -310,5 +342,150 @@ describe("SyncPanel", () => {
     await user.click(replaceButton());
     expect(await syncButton()).toBeEnabled();
     expect(lines(container)).toStrictEqual(["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0"]);
+    // R-168: no tick is carried over to the section below Replace everything.
+    await waitFor(() => expect(screen.queryByText("Syncing…")).not.toBeInTheDocument());
+    expect(screen.getByRole("checkbox", { name: TICK })).not.toBeChecked();
+    expect(replaceButton()).toBeDisabled();
+  });
+
+  // R-161 (D-49)
+  it("shows Replace everything below Sync now after the first sync only, and needs the tick", async () => {
+    const { user } = renderPanel(after);
+    const sync = await syncButton();
+    const heading = screen.getByRole("heading", { name: "Replace everything" });
+    for (const [first, second] of [[sync, heading], [heading, await tickBox()], [heading, replaceButton()]]) {
+      expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(replaceButton()).toBeDisabled();
+    await user.click(replaceButton());
+    expect(runSync).not.toHaveBeenCalled();
+    await user.click(await tickBox());
+    await user.click(replaceButton());
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: true }]]);
+  });
+
+  // R-161
+  it("shows no Replace everything heading before the first sync", async () => {
+    renderPanel(before);
+    await tickBox();
+    expect(screen.queryByText("Replace everything")).not.toBeInTheDocument();
+  });
+
+  // R-161, R-168
+  it("clears the tick on Sync now and sends replace false", async () => {
+    const { user } = renderPanel(after);
+    await user.click(await tickBox());
+    await user.click(await syncButton());
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }]]);
+    await waitFor(() => expect(screen.queryByText("Syncing…")).not.toBeInTheDocument());
+    expect(screen.getByRole("checkbox", { name: TICK })).not.toBeChecked();
+    expect(replaceButton()).toBeDisabled();
+  });
+
+  // R-167 (D-50)
+  it.each([
+    ["Sync now", false],
+    ["Replace and sync", true],
+  ])("disables both buttons and the tick box during a run from %s", async (name, replace) => {
+    const run = deferred();
+    const read = deferred();
+    runSync.mockReturnValue(run.promise);
+    const { user } = renderPanel(after);
+    await user.click(await tickBox());
+    getSyncStatus.mockReturnValue(read.promise);
+    await user.click(screen.getByRole("button", { name }));
+    const expectBothBusy = () => {
+      expectBusy();
+      expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+    };
+    expectBothBusy();
+    await user.click(screen.getByRole("button", { name: "Sync now" }));
+    await user.click(replaceButton());
+    await act(async () => run.resolve({}));
+    expectBothBusy();
+    await act(async () => read.resolve(after));
+    await expectIdle();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeEnabled();
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace }]]);
+  });
+
+  // R-167
+  it("sends one run for Sync now and Replace and sync clicked in the same tick", async () => {
+    const { user } = renderPanel(after);
+    await user.click(await tickBox());
+    const sync = await syncButton();
+    await act(async () => { sync.click(); replaceButton().click(); });
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }]]);
+  });
+
+  // R-172 (D-50)
+  it.each([
+    ["onSynced", "resolves", { mode: "delta", plan_id: "p1" }, null],
+    ["onToast", "rejects", null, new ApiError(502, ERROR)],
+  ])("still calls %s when the run %s after unmount", async (_callback, _end, report, failure) => {
+    const run = deferred();
+    runSync.mockReturnValue(run.promise);
+    const { user, unmount, onSynced, onToast } = renderPanel(after);
+    await user.click(await syncButton());
+    unmount();
+    await act(async () => (failure ? run.reject(failure) : run.resolve(report)));
+    expect(onSynced.mock.calls).toStrictEqual(failure ? [] : [[report]]);
+    expect(onToast.mock.calls.map((call) => call[0])).toStrictEqual(failure ? [ERROR] : []);
+  });
+
+  // R-173 (D-52, S1-R25)
+  it("shows Loading until the status is read, then that the sync is not available", async () => {
+    const read = deferred();
+    const { onToast } = renderPanel(read.promise);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(text()).toContain(DISCLAIMER);
+    expectNoSyncControls();
+    await act(async () => read.resolve(null));
+    expect(screen.getByText("YNAB sync is not available.")).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(text()).toContain(DISCLAIMER);
+    expectNoSyncControls();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  // R-174 (D-52)
+  it.each([
+    ["on mount", failOnMount, before, [], 0],
+    ["after a successful run", failAfterRun(null), after, [], 1],
+    ["after a failed run", failAfterRun(new ApiError(502, ERROR)), after, [ERROR], 0],
+  ])("shows the error and Try again when the status read fails %s", async (_when, fail, next, runToasts, synced) => {
+    const { user, onSynced, onToast } = await fail();
+    const reads = getSyncStatus.mock.calls.length;
+    const runs = vi.mocked(runSync).mock.calls.length;
+    const toasts = () => onToast.mock.calls.map((call) => call[0]);
+    const expectFailed = () => {
+      expect(screen.getByText(READ_ERROR)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+      expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+      expect(screen.queryByText("Syncing…")).not.toBeInTheDocument();
+      expectNoSyncControls();
+    };
+    expectFailed();
+    expect(toasts()).toStrictEqual([...runToasts, READ_ERROR]);
+
+    // The first retry fails too, the second one succeeds.
+    for (const [i, succeeds] of [false, true].entries()) {
+      const retry = deferred();
+      getSyncStatus.mockReturnValue(retry.promise);
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      expect(screen.getByText("Loading…")).toBeInTheDocument();
+      expectNoSyncControls();
+      expect(getSyncStatus).toHaveBeenCalledTimes(reads + i + 1);
+      await act(async () => (succeeds ? retry.resolve(next) : retry.reject(new ApiError(500, READ_ERROR))));
+      if (!succeeds) expectFailed();
+    }
+    expect(screen.queryByText(READ_ERROR)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: TICK })).toBeEnabled();
+    if (next.first_sync_done) expect(screen.getByRole("button", { name: "Sync now" })).toBeEnabled();
+    expect(toasts()).toStrictEqual([...runToasts, READ_ERROR, READ_ERROR]);
+    expect(onSynced).toHaveBeenCalledTimes(synced);
+    expect(runSync).toHaveBeenCalledTimes(runs);
   });
 });

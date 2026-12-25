@@ -54,16 +54,38 @@ function LastRun({ C, run }) {
  * clears it, whatever the result.
  */
 export function SyncPanel({ C, font, onSynced, onToast }) {
-  const [status, setStatus] = useState(null);
+  // The last status read: null while the first one or a retry is pending, then
+  // { status } or { error }. `status` is null when the server offers no sync.
+  const [read, setRead] = useState(null);
   const [ticked, setTicked] = useState(false);
   const [busy, setBusy] = useState(false);
   // `busy` disables the controls only at the next render; the ref also stops a
   // second click that comes before it.
   const running = useRef(false);
+  // A run can end after the panel is closed: it still reports its result, but
+  // sets no state.
+  const mounted = useRef(false);
 
-  const readStatus = async () => setStatus(await getSyncStatus());
+  const readStatus = async () => {
+    try {
+      const status = await getSyncStatus();
+      if (mounted.current) setRead({ status });
+    } catch (e) {
+      if (mounted.current) setRead({ error: e.message });
+      onToast(e.message);
+    }
+  };
 
-  useEffect(() => { readStatus(); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    readStatus();
+    return () => { mounted.current = false; };
+  }, []);
+
+  const retryRead = () => {
+    setRead(null);
+    readStatus();
+  };
 
   const startRun = async (replace) => {
     if (running.current) return;
@@ -83,29 +105,39 @@ export function SyncPanel({ C, font, onSynced, onToast }) {
         await readStatus();
       } finally {
         running.current = false;
-        setBusy(false);
+        if (mounted.current) setBusy(false);
       }
     }
   };
 
+  const status = read?.status;
   const canReplace = ticked && !busy;
+  const replaceControls = (
+    <>
+      <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 12, lineHeight: 1.5 }}>
+        <input type="checkbox" checked={ticked} disabled={busy}
+          onChange={(e) => setTicked(e.target.checked)} />
+        {REPLACE_LABEL}
+      </label>
+      <button onClick={() => startRun(true)} disabled={!canReplace}
+        style={{ ...smallBtn(C, font), background: C.danger, color: C.accentInk,
+          border: `1px solid ${C.danger}`, opacity: canReplace ? 1 : 0.5 }}>
+        Replace and sync
+      </button>
+    </>
+  );
 
   return (
     <div style={{ fontFamily: font, fontSize: 13, color: C.ink }}>
-      {status && !status.first_sync_done && (
+      {read === null && <div style={{ color: C.muted }}>Loading…</div>}
+      {read?.error != null && (
         <div>
-          <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 12, lineHeight: 1.5 }}>
-            <input type="checkbox" checked={ticked} disabled={busy}
-              onChange={(e) => setTicked(e.target.checked)} />
-            {REPLACE_LABEL}
-          </label>
-          <button onClick={() => startRun(true)} disabled={!canReplace}
-            style={{ ...smallBtn(C, font), background: C.danger, color: C.accentInk,
-              border: `1px solid ${C.danger}`, opacity: canReplace ? 1 : 0.5 }}>
-            Replace and sync
-          </button>
+          <div style={{ color: C.danger, marginBottom: 12, lineHeight: 1.5 }}>{read.error}</div>
+          <button onClick={retryRead} style={smallBtn(C, font)}>Try again</button>
         </div>
       )}
+      {status === null && <div>YNAB sync is not available.</div>}
+      {status && !status.first_sync_done && <div>{replaceControls}</div>}
       {status && status.first_sync_done && (
         <div>
           {status.plan_name != null && <div style={{ lineHeight: 1.5 }}>{`Plan: ${status.plan_name}`}</div>}
@@ -114,6 +146,8 @@ export function SyncPanel({ C, font, onSynced, onToast }) {
             style={{ ...smallBtn(C, font), marginTop: 12, opacity: busy ? 0.5 : 1 }}>
             Sync now
           </button>
+          <h3 style={{ margin: "20px 0 8px", fontSize: 13, fontWeight: 700 }}>Replace everything</h3>
+          {replaceControls}
         </div>
       )}
       {busy && <div role="status" style={{ marginTop: 12, color: C.muted }}>Syncing…</div>}
