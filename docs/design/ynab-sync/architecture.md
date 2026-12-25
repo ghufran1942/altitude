@@ -469,6 +469,7 @@ pub async fn run_every(pool: PgPool, cfg: YnabConfig, period: std::time::Duratio
 | D-50 | `SyncPanel` allows one run at a time: its controls are disabled from the click until the status read after the run has ended. The click clears the tick. A successful run calls `onSynced(report)`, also when the panel is closed by then; `BudgetView` then reloads the month on show and clears the envelope filter. | Keep the tick for a retry | A replace deletes all budget data, so each one needs its own tick; decisions.md A72 to A75, A79. |
 | D-51 | `SyncStatus` gets no `running` field and the panel does not poll; a run of another client or of the scheduler is seen as 409 `a sync is already running` and handled as a failed run. | `running` field with polling | The server lock already prevents two runs (D-8); decisions.md A77. |
 | D-52 | The panel shows `Loading…` while the status loads, `YNAB sync is not available.` for `null`, and the error text with `Try again` for a failed read; none of the three shows a sync control. | Keep the last status after a failed read | An old status can offer the wrong controls; decisions.md A78. |
+| D-53 | After the first sync `SyncPanel` shows the plan name, one last-run line with `fmtDeadline(finished_at)`, and the report lines of R-176 in that order. A null value or an absent counter gets no line; 0 is shown. | Show every `SyncReport` field; show 0 for an absent counter | The other counters are normal effects of the mapping; a 0 would say that an area was synced; decisions.md A81 to A84. |
 
 ## Testing
 
