@@ -63,6 +63,12 @@ pub struct ErrorDetail {
     pub detail: String,
 }
 
+/// The body of a non-2xx response (S3-I56).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ErrorResponse {
+    pub error: ErrorDetail,
+}
+
 /// An account (S3-I103 to S3-I121). `type` stays a string so that a value S3 does not list
 /// still parses (R-018, D-35, S3-I136).
 #[derive(Debug, Clone, PartialEq, Deserialize)]

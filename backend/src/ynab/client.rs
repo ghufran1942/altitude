@@ -6,17 +6,33 @@
 use serde::Deserialize;
 
 use crate::config::{Secret, YnabConfig};
-use crate::ynab::wire::PlanExport;
+use crate::ynab::wire::{ErrorResponse, PlanExport};
 
 /// Query parameter of a delta request (S1-I38, S3-I6).
 const LAST_KNOWLEDGE_PARAM: &str = "last_knowledge_of_server";
 
+/// Error id of a 403 response when a data limit is reached (S1-I27).
+const DATA_LIMIT_ID: &str = "403.4";
+
+/// Text for a 429 response and for a 403 response with `DATA_LIMIT_ID` (R-021, K4).
+const LIMIT_TEXT: &str = "YNAB limit reached; try later";
+
 /// A failed YNAB call. Texts name no token and no URL (D-11, ST-03).
 #[derive(Debug, thiserror::Error)]
 pub enum YnabError {
-    /// A non-2xx response.
-    #[error("YNAB HTTP {status}: request failed")]
-    Http { status: u16 },
+    /// A non-2xx response. `id`, `name` and `detail` are the values of the error body, or all
+    /// `None` when the body does not parse as `ErrorResponse` (R-024, K2).
+    #[error(
+        "YNAB HTTP {status}{}: {}",
+        http_label(.id.as_deref(), .name.as_deref()),
+        http_text(*.status, .id.as_deref(), .detail.as_deref())
+    )]
+    Http {
+        status: u16,
+        id: Option<String>,
+        name: Option<String>,
+        detail: Option<String>,
+    },
     /// The request did not complete. Holds the error text without the URL.
     #[error("YNAB unreachable: {0}")]
     Transport(String),
@@ -71,14 +87,56 @@ impl YnabClient {
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status();
         if !status.is_success() {
-            return Err(YnabError::Http {
-                status: status.as_u16(),
-            });
+            return Err(http_error(response).await);
         }
         let body = response.bytes().await.map_err(transport_error)?;
         let parsed: PlanExportResponse =
             serde_json::from_slice(&body).map_err(|e| YnabError::Parse(e.to_string()))?;
         Ok(parsed.data)
+    }
+}
+
+/// Maps a non-2xx response to `Http`. A body that cannot be read counts as one that does not
+/// parse, so that the status is kept (R-024).
+async fn http_error(response: reqwest::Response) -> YnabError {
+    let status = response.status().as_u16();
+    let parsed = match response.bytes().await {
+        Ok(body) => serde_json::from_slice::<ErrorResponse>(&body).ok(),
+        Err(_) => None,
+    };
+    match parsed {
+        Some(body) => YnabError::Http {
+            status,
+            id: Some(body.error.id),
+            name: Some(body.error.name),
+            detail: Some(body.error.detail),
+        },
+        None => YnabError::Http {
+            status,
+            id: None,
+            name: None,
+            detail: None,
+        },
+    }
+}
+
+/// ` (<id> <name>)`, or an empty text without both values (D-11).
+fn http_label(id: Option<&str>, name: Option<&str>) -> String {
+    match (id, name) {
+        (Some(id), Some(name)) => format!(" ({id} {name})"),
+        _ => String::new(),
+    }
+}
+
+/// The `<text>` part of a non-2xx error (R-020 to R-023, D-11).
+fn http_text<'a>(status: u16, id: Option<&str>, detail: Option<&'a str>) -> &'a str {
+    match status {
+        401 => "token invalid or revoked",
+        429 => LIMIT_TEXT,
+        403 if id == Some(DATA_LIMIT_ID) => LIMIT_TEXT,
+        503 => "retry later",
+        404 => "plan not found",
+        _ => detail.unwrap_or("request failed"),
     }
 }
 
