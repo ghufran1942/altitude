@@ -59,8 +59,9 @@ pub struct TransactionChanges {
     pub rounded: u32,
 }
 
-/// Maps the plan's payees (R-052, D-32) and transactions (R-051, R-059). A deleted transaction
-/// gives only a delete; its amount is not converted, so it adds nothing to `rounded` (R-062).
+/// Maps the plan's payees (R-052, D-32) and transactions (R-051, R-059). A transfer pair gives one
+/// record (R-053). A deleted transaction gives only a delete; its amount is not converted, so it
+/// adds nothing to `rounded` (R-062).
 pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges {
     let payees = plan
         .payees
@@ -82,11 +83,22 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
         .iter()
         .map(|payee| (payee.id.as_str(), payee.name.as_str()))
         .collect();
+    let export_transactions: HashMap<&str, &Transaction> = plan
+        .transactions
+        .iter()
+        .map(|tx| (tx.id.as_str(), tx))
+        .collect();
     let mapped: Vec<(TransactionRecord, bool)> = plan
         .transactions
         .iter()
         .filter(|tx| !tx.deleted)
-        .map(|tx| plain_record(tx, payee_name(tx, &export_payees, known)))
+        .filter_map(|tx| {
+            let payee = payee_name(tx, &export_payees, known);
+            match &tx.transfer_account_id {
+                Some(to) => transfer_record(tx, to, payee, &export_transactions),
+                None => Some(plain_record(tx, payee)),
+            }
+        })
         .collect();
     let rounded = mapped.iter().map(|(_, rounded)| u32::from(*rounded)).sum();
     let upserts = mapped.into_iter().map(|(record, _)| record).collect();
@@ -118,7 +130,7 @@ fn payee_name(
     }
 }
 
-/// The record of a transaction with no transfer, and whether its amount was rounded
+/// The record of a transaction as kind `normal`, and whether its amount was rounded
 /// (R-051, A15, R-062).
 fn plain_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, bool) {
     let (amount_cents, rounded) = cents_from_milliunits(tx.amount);
@@ -137,6 +149,61 @@ fn plain_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, 
         cleared: matches!(tx.cleared.as_str(), "cleared" | "reconciled"),
     };
     (record, rounded)
+}
+
+/// The record of the transfer that `tx` is one side of, and whether its amount was rounded.
+/// `to` is the transfer account of `tx`. Gives none for the side that is not kept when the kept
+/// side is in the export: the kept side then gives the record, or the delete (R-053, D-12).
+fn transfer_record(
+    tx: &Transaction,
+    to: &str,
+    payee: Option<String>,
+    export_transactions: &HashMap<&str, &Transaction>,
+) -> Option<(TransactionRecord, bool)> {
+    let other_id = tx.transfer_transaction_id.clone();
+    let other_side = other_id
+        .as_deref()
+        .and_then(|id| export_transactions.get(id));
+    let (record, rounded) = plain_record(tx, payee);
+    if is_kept_side(tx) {
+        let other_category = other_side.and_then(|other| other.category_id.clone());
+        let kept = TransactionRecord {
+            other_ynab_id: other_id,
+            category_ynab_id: record.category_ynab_id.or(other_category), // R-056
+            transfer_account_ynab_id: Some(to.to_string()),
+            kind: TxKind::Transfer,
+            ..record
+        };
+        return Some((kept, rounded));
+    }
+    if other_side.is_some() {
+        return None;
+    }
+    // The kept side is not in the export: swap the accounts and negate the amount (R-055).
+    let (ynab_id, other_ynab_id) = match other_id {
+        Some(kept_id) => (kept_id, Some(tx.id.clone())),
+        None => (tx.id.clone(), None),
+    };
+    let mirrored = TransactionRecord {
+        ynab_id,
+        other_ynab_id,
+        account_ynab_id: to.to_string(),
+        amount_cents: -record.amount_cents,
+        transfer_account_ynab_id: Some(tx.account_id.clone()),
+        kind: TxKind::Transfer,
+        ..record
+    };
+    Some((mirrored, rounded))
+}
+
+/// Whether `tx` is the side of a transfer that keys the record: the side with the negative
+/// amount, or with amount 0 the side with the smaller id (R-053, R-054, D-12).
+fn is_kept_side(tx: &Transaction) -> bool {
+    let has_smaller_id = match &tx.transfer_transaction_id {
+        Some(other_id) => tx.id.cmp(other_id).is_lt(),
+        None => true,
+    };
+    tx.amount < 0 || (tx.amount == 0 && has_smaller_id)
 }
 
 #[cfg(test)]
@@ -293,6 +360,8 @@ mod tests {
                 account_id: account.to_string(),
                 payee_id: payee_id.map(str::to_string),
                 category_id: category.map(str::to_string),
+                // No transfer account, so no transfer: the record keeps no other side.
+                transfer_transaction_id: Some("zz".to_string()),
                 ..tx(id, amount)
             });
             want.push(TransactionRecord {
@@ -316,18 +385,135 @@ mod tests {
         assert_eq!(out.rounded, 0);
     }
 
-    // R-059, A19, S3-I265, S3-R54: a deleted transaction gives a delete and no upsert.
+    // R-059, R-062, A19, S3-I265, S3-R54: a deleted transaction gives a delete and no upsert,
+    // and its amount, not whole cents here, adds nothing to `rounded`.
     #[test]
     fn map_transactions_turns_deleted_transactions_into_deletes() {
         let gone = |id| Transaction {
             deleted: true,
-            ..tx(id, -10)
+            ..tx(id, -12345)
         };
         let input = vec![gone("t9"), tx("t1", 10), gone("t8"), tx("t2", 20)];
         let out = map_transactions(&plan(vec![], input), &Known::default());
         assert_eq!(out.deletes, ["t9", "t8"]);
         let kept: Vec<&str> = out.upserts.iter().map(|r| r.ynab_id.as_str()).collect();
         assert_eq!(kept, ["t1", "t2"]);
+        assert_eq!(out.rounded, 0);
+    }
+
+    // R-059, R-053, R-055, D-12: each deleted side of a pair gives its own delete. A live kept
+    // side is still mapped. A deleted kept side is in the export, so nothing is mirrored.
+    #[test]
+    fn map_transactions_deletes_the_deleted_sides_of_a_pair() {
+        let side = |id: &str, amount, deleted| Transaction {
+            transfer_account_id: Some("Y".to_string()),
+            transfer_transaction_id: Some(if id == "a" { "b" } else { "a" }.to_string()),
+            deleted,
+            ..tx(id, amount)
+        };
+        let run = |input| map_transactions(&plan(vec![], input), &Known::default());
+        let both = run(vec![side("b", 50005, true), side("a", -50005, true)]);
+        assert_eq!(both.deletes, ["b", "a"]);
+        assert_eq!((both.upserts, both.rounded), (vec![], 0));
+
+        let other = run(vec![side("b", 50000, true), side("a", -50000, false)]);
+        assert_eq!(other.deletes, ["b"]);
+        let kept: Vec<_> = other
+            .upserts
+            .iter()
+            .map(|r| (r.ynab_id.as_str(), r.other_ynab_id.as_deref(), r.kind))
+            .collect();
+        assert_eq!(kept, [("a", Some("b"), TxKind::Transfer)]);
+
+        let kept_gone = run(vec![side("a", -50000, true), side("b", 50000, false)]);
+        assert_eq!(kept_gone.deletes, ["a"]);
+        assert_eq!(kept_gone.upserts, vec![]);
+    }
+
+    /// (id, milliunits, account, transfer account, counterpart id, category)
+    #[rustfmt::skip]
+    type Side = (&'static str, i64, &'static str, &'static str, Option<&'static str>, Option<&'static str>);
+    /// (key, other id, side that gives date, note, payee and cleared, account, transfer account,
+    /// cents, category)
+    #[rustfmt::skip]
+    type Row = (&'static str, Option<&'static str>, &'static str, &'static str, &'static str, i64, Option<&'static str>);
+
+    // R-053, R-054, R-055, R-056, D-12, Q4, S3-D36, S3-D37: one record for each pair, in either
+    // export order, or from the one side that a delta holds. R-062: a record counts its
+    // rounded amount once, also when both sides of the pair are in the export.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_maps_each_transfer_to_one_record() {
+        const A: Side = ("a", -50000, "X", "Y", Some("b"), None);
+        const B: Side = ("b", 50000, "Y", "X", Some("a"), None);
+        const A1: Side = ("a", -50000, "X", "Y", Some("b"), Some("c1"));
+        const B2: Side = ("b", 50000, "Y", "X", Some("a"), Some("c2"));
+        const A0: Side = ("a", 0, "X", "Y", Some("b"), None);
+        const B0: Side = ("b", 0, "Y", "X", Some("a"), None);
+        const C: Side = ("c", -70, "Z", "W", Some("d"), None);
+        const D: Side = ("d", 70, "W", "Z", Some("c"), None);
+        const AB: Row = ("a", Some("b"), "a", "X", "Y", -5000, None);
+        const ZERO: Row = ("a", Some("b"), "a", "X", "Y", 0, None);
+        let cases: [(&[Side], &[Row], u32); 22] = [
+            (&[A, B], &[AB], 0),
+            (&[B, A], &[AB], 0),
+            (&[A], &[AB], 0),
+            (&[B], &[("a", Some("b"), "b", "X", "Y", -5000, None)], 0),
+            (&[A0, B0], &[ZERO], 0),
+            (&[B0, A0], &[ZERO], 0),
+            (&[A0], &[ZERO], 0),
+            (&[B0], &[("a", Some("b"), "b", "X", "Y", 0, None)], 0),
+            (&[A, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0),
+            (&[B2, A], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0),
+            (&[A1, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
+            (&[B2, A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
+            (&[A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
+            (&[B2], &[("a", Some("b"), "b", "X", "Y", -5000, Some("c2"))], 0),
+            (&[("b", 100, "Y", "X", None, None)], &[("b", None, "b", "X", "Y", -10, None)], 0),
+            (&[("a", -100, "X", "Y", None, None)], &[("a", None, "a", "X", "Y", -10, None)], 0),
+            (&[("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
+            (&[("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "b", "X", "Y", -5001, None)], 1),
+            (&[("b", 0, "Y", "X", None, None)], &[("b", None, "b", "Y", "X", 0, None)], 0),
+            (&[("a", -50005, "X", "Y", Some("b"), None), ("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
+            (&[("b", 50005, "Y", "X", Some("a"), None), ("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
+            (&[B, A, D, C], &[AB, ("c", Some("d"), "c", "Z", "W", -7, None)], 0),
+        ];
+        let date = |id| NaiveDate::from_ymd_opt(2026, 1, if id == "b" { 2 } else { 1 });
+        let mut known = Known::default();
+        for id in ["a", "b", "c", "d"] {
+            known.payees.insert(format!("p{id}"), format!("name {id}"));
+        }
+        for (sides, rows, rounded) in cases {
+            let input = sides.iter().map(|&(id, amount, account, to, other, category)| Transaction {
+                date: date(id).unwrap(),
+                memo: Some(format!("memo {id}")),
+                cleared: if id == "b" { "uncleared" } else { "reconciled" }.to_string(),
+                account_id: account.to_string(),
+                payee_id: Some(format!("p{id}")),
+                category_id: category.map(str::to_string),
+                transfer_account_id: Some(to.to_string()),
+                transfer_transaction_id: other.map(str::to_string),
+                ..tx(id, amount)
+            });
+            let want: Vec<TransactionRecord> = rows.iter().map(|&(key, other, from, account, to, cents, category)| TransactionRecord {
+                ynab_id: key.to_string(),
+                other_ynab_id: other.map(str::to_string),
+                account_ynab_id: account.to_string(),
+                date: date(from).unwrap(),
+                amount_cents: cents,
+                payee: Some(format!("name {from}")),
+                payee_ynab_id: Some(format!("p{from}")),
+                note: Some(format!("memo {from}")),
+                category_ynab_id: category.map(str::to_string),
+                transfer_account_ynab_id: Some(to.to_string()),
+                kind: TxKind::Transfer,
+                cleared: from != "b",
+            }).collect();
+            let out = map_transactions(&plan(vec![], input.collect()), &known);
+            assert_eq!(out.upserts, want, "{sides:?}");
+            assert_eq!(out.deletes, Vec::<String>::new(), "{sides:?}");
+            assert_eq!(out.rounded, rounded, "{sides:?}");
+        }
     }
 
     // R-062, A11, R-032: each rounded transaction amount adds 1; exact amounts add 0.
