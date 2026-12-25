@@ -1,5 +1,5 @@
--- Schema tests for migration 0004_transaction_splits.sql (R-003, R-007, R-008, R-009; D-14, ST-24).
--- One transaction, rolled back. A failed assertion raises, so psql exits non-zero.
+-- Schema tests for migration 0004_transaction_splits.sql (R-003, R-007 to R-013; D-14, ST-24).
+-- Two transactions, each rolled back. A failed assertion raises, so psql exits non-zero.
 begin;
 -- D-14: columns, types, nullability and defaults.
 do $$
@@ -144,6 +144,120 @@ begin
               except all select * from before)) then
     raise exception 'FAIL R-003: rows of user B changed';
   end if;
+end $$;
+
+rollback;
+
+-- Budget totals with split parts (R-010 to R-013; D-14). Own data.
+begin;
+-- pg_temp.id('a', 'c1') is account c1 of user a. Accounts c*, envelopes e*, transactions f*.
+create function pg_temp.id(o text, s text) returns uuid language sql as $$
+  select (o || '0000000-0000-0000-0000-0000000000' || s)::uuid $$;
+insert into users (id, email, password_hash)
+select pg_temp.id(o, '00'), o || '-totals@example.com', 'x' from unnest(array['a','b','c','d','e']) o;
+insert into accounts (id, user_id, name)
+select pg_temp.id(o, c), pg_temp.id(o, '00'), c from unnest(array['a','b','c','d','e']) o, unnest(array['c1','c2']) c;
+insert into envelopes (id, user_id, name)
+select pg_temp.id(o, e), pg_temp.id(o, '00'), e from unnest(array['a','b','c','d']) o, unnest(array['e1','e2']) e;
+-- a: the R-010 data. b: the R-011 and R-013 data. c: the other cases. d: the rows of schema_test.sql
+-- (no parts), plus two rows that sum to zero. e: no transactions.
+insert into transactions (id, user_id, account_id, date, amount_cents, kind, envelope_id, transfer_account_id)
+select pg_temp.id(o, f), pg_temp.id(o, '00'), pg_temp.id(o, acct), day::date, amt, kind,
+       case when env is not null then pg_temp.id(o, env) end,
+       case when xfer is not null then pg_temp.id(o, xfer) end
+from (values
+  ('a', 'f1', 'c1', '2026-03-10', -10000, 'normal',   null, null),
+  ('a', 'f2', 'c1', '2026-03-11',   -500, 'normal',   'e1', null),
+  ('b', 'f1', 'c1', '2026-03-10', -10000, 'normal',   null, null),
+  ('c', 'f1', 'c1', '2025-11-30',  -8000, 'normal',   'e1', null),
+  ('c', 'f2', 'c1', '2025-11-15',   -400, 'normal',   null, null),
+  ('c', 'f3', 'c1', '2025-12-01',   -900, 'normal',   'e1', null),
+  ('c', 'f4', 'c1', '2025-12-02',   -600, 'normal',   'e2', null),
+  ('c', 'f5', 'c1', '2025-12-03',  -5000, 'transfer', null, 'c2'),
+  ('c', 'f6', 'c1', '2025-12-04',   -700, 'transfer', null, 'c2'),
+  ('c', 'f7', 'c1', '2025-12-05',  -1300, 'starting', null, null),
+  ('c', 'f8', 'c1', '2025-12-06',   -500, 'normal',   'e1', null),
+  ('d', 'f1', 'c1', '2026-01-01',   5000, 'normal',   null, null),
+  ('d', 'f2', 'c1', '2026-01-05',  -1200, 'normal',   'e1', null),
+  ('d', 'f3', 'c1', '2026-02-03',   -800, 'normal',   'e1', null),
+  ('d', 'f4', 'c1', '2026-01-10',   -300, 'transfer', null, 'c2'),
+  ('d', 'f5', 'c2', '2025-12-31',  -2000, 'starting', null, null),
+  ('d', 'f6', 'c1', '2026-03-01',     50, 'normal',   'e2', null),
+  ('d', 'f7', 'c1', '2026-03-02',    -50, 'normal',   'e2', null)
+) t(o, f, acct, day, amt, kind, env, xfer);
+insert into transaction_splits (user_id, transaction_id, amount_cents, envelope_id, transfer_account_id)
+select pg_temp.id(o, '00'), pg_temp.id(o, f), amt,
+       case when env is not null then pg_temp.id(o, env) end,
+       case when xfer is not null then pg_temp.id(o, xfer) end
+from (values
+  ('a', 'f1', -6000, 'e1', null), ('a', 'f1', -4000, 'e2', null),
+  ('b', 'f1', -7000, 'e1', null), ('b', 'f1', -3000, null, 'c2'),
+  -- c: equal parts, a part without envelope, a transfer part that has an envelope.
+  ('c', 'f1', -2000, 'e2', null), ('c', 'f1', -2000, 'e2', null),
+  ('c', 'f1', -1500, null, null), ('c', 'f1', -2500, 'e1', 'c2'),
+  ('c', 'f3', -1000, 'e1', null), ('c', 'f3',   100, 'e2', null),
+  -- Parts of parents that are not normal; a parent whose parts are all transfers.
+  ('c', 'f6',  -700, 'e1', null),
+  ('c', 'f7',  -800, 'e2', null), ('c', 'f7',  -500, null, 'c2'),
+  ('c', 'f8',  -250, null, 'c2'), ('c', 'f8',  -250, null, 'c2')
+) p(o, f, amt, env, xfer);
+
+-- Every row of each function, so a missing, extra or duplicate row fails.
+create function pg_temp.monthly(o text) returns text language sql as $$
+  select string_agg(concat_ws(':', coalesce(right(envelope_id::text, 2), '-'), month, total_cents), ' '
+                    order by month, coalesce(right(envelope_id::text, 2), '-') collate "C")
+  from budget_monthly_totals(pg_temp.id(o, '00')) $$;
+create function pg_temp.balances(o text) returns text language sql as $$
+  select string_agg(concat_ws(':', right(account_id::text, 2), total_cents), ' ' order by account_id)
+  from budget_account_totals(pg_temp.id(o, '00')) $$;
+
+do $$
+declare w record;
+begin
+  for w in select * from (values
+    ('R-010', 'a', 'e1:2026-03:-6500 e2:2026-03:-4000', 'c1:-10500'),
+    ('R-011, R-013', 'b', 'e1:2026-03:-7000', 'c1:-10000 c2:3000'),
+    ('R-010, R-011, R-013', 'c',
+     '-:2025-11:-1900 e2:2025-11:-4000 e1:2025-12:-1000 e2:2025-12:-500', 'c1:-17400 c2:9200'),
+    ('R-012', 'd', '-:2026-01:5000 e1:2026-01:-1200 e1:2026-02:-800 e2:2026-03:0', 'c1:2700 c2:-1700')
+  ) v(req, o, monthly, balances)
+  loop
+    if pg_temp.monthly(w.o) is distinct from w.monthly then
+      raise exception 'FAIL %: monthly totals of % are %', w.req, w.o, pg_temp.monthly(w.o);
+    end if;
+    if pg_temp.balances(w.o) is distinct from w.balances then
+      raise exception 'FAIL %: account totals of % are %', w.req, w.o, pg_temp.balances(w.o);
+    end if;
+  end loop;
+end $$;
+
+-- R-012: without parts, both functions return the same multiset as the 0001 functions, copied here.
+create function pg_temp.monthly_0001(p_user uuid)
+returns table (envelope_id uuid, month text, total_cents bigint) language sql stable as $$
+  select t.envelope_id, to_char(t.date, 'YYYY-MM'), sum(t.amount_cents)::bigint
+  from transactions t
+  where t.user_id = p_user and t.kind = 'normal'
+  group by t.envelope_id, to_char(t.date, 'YYYY-MM') $$;
+create function pg_temp.balances_0001(p_user uuid)
+returns table (account_id uuid, total_cents bigint) language sql stable as $$
+  select s.acct, sum(s.delta)::bigint
+  from (select t.account_id as acct, t.amount_cents as delta from transactions t where t.user_id = p_user
+        union all
+        select t.transfer_account_id, -t.amount_cents from transactions t
+        where t.user_id = p_user and t.kind = 'transfer' and t.transfer_account_id is not null) s
+  group by s.acct $$;
+do $$
+declare o text; u uuid;
+begin
+  foreach o in array array['d','e'] loop
+    u := pg_temp.id(o, '00');
+    if exists ((select * from budget_monthly_totals(u) except all select * from pg_temp.monthly_0001(u))
+               union all (select * from pg_temp.monthly_0001(u) except all select * from budget_monthly_totals(u)))
+       or exists ((select * from budget_account_totals(u) except all select * from pg_temp.balances_0001(u))
+               union all (select * from pg_temp.balances_0001(u) except all select * from budget_account_totals(u))) then
+      raise exception 'FAIL R-012: totals of % differ from the 0001 functions', o;
+    end if;
+  end loop;
 end $$;
 
 rollback;
