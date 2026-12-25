@@ -14,9 +14,9 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-08 | ST-02: the YNAB base URL is in one `backend/src` file and in no backend test | T0 | `backend/tests/arch.rs` | yes |
 | G-09 | ST-11, ST-12: frontend pure modules have no I/O, clock, randomness, non-relative imports or top-level mutable bindings | T0 | `frontend/src/lib/budget/arch.test.js` (Vitest, `npm test`) | yes |
 | G-10 | ST-37: `localBudgetStore.js` exports every `budgetStore.js` export, plus only `seedSampleBudget` and `clearLocalBudget` | T0 | `frontend/src/lib/budget/arch.test.js` | yes |
-| G-11 | Tests of the units affected by a step pass; the frontend builds; schema tests pass | T0 | `CHECK_T0` (`npm test`, `npm run build`, `cargo test`, `sandbox/test-db.sh`) | yes |
+| G-11 | Tests of the units affected by a step pass; the frontend builds; schema tests pass; the sandbox start script passes its test (R-203 to R-207, from T01) | T0 | `CHECK_T0` (`npm test`, `npm run build`, `cargo test`, `sandbox/test-db.sh`, which runs `sandbox/run-test.sh`) | yes |
 | G-12 | NFR R-093: a sync run sends 1 YNAB request, 2 with plan selection | T1 | `cargo test --locked` in `CHECK_T1` (test written by the step that has R-093) | yes |
-| G-13 | NFR R-026, R-027 (T1 part): 128 MiB body limit, 60 s timeout from the environment | T1 | `cargo test --locked` in `CHECK_T1` | yes |
+| G-13 | NFR R-026, R-027: 128 MiB body limit, 60 s timeout from the environment, timeout behaviour against a silent local listener (from Y09, ST-39 exception) | T1 | `cargo test --locked` in `CHECK_T1` | yes |
 | G-14 | Full check: format, lint, all tests, builds of the three images, smoke and failover tests | T1 | `CHECK_T1` through `/devteam:check` and CI job `t1` | yes |
 | G-15 | CLAUDE.md: every commit passes the check, so it can be reverted alone | T2 | CI job `steps` runs `CHECK_T0` at every step commit of `integration/**`; `STEP_CHECK=1` | yes |
 | G-16 | CLAUDE.md: one step, one commit, inside the step's Files | T0 | `step.sh` and `guard-files.sh` of the devteam plugin at each step commit | yes |
@@ -26,11 +26,12 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-20 | ST-40: every backend dependency has an allowed licence | T2 | `cargo deny check licenses` with `backend/deny.toml`, new step in CI job `t2` | yes |
 | G-21 | Coverage floor for the backend | T2 | `cargo llvm-cov --locked --fail-under-lines <floor>` in CI job `t2` after `sandbox/run.sh`; floor = line coverage of `budget-v2` measured when the step runs, rounded down to a multiple of 5 | yes |
 | G-22 | Mutation testing of changed backend files | T2 | `cargo mutants --in-diff <diff of the integration branch against origin/budget-v2>` in CI job `t2` after `sandbox/run.sh`; a missed mutant fails the job; `budget-v2` is on `origin` since 2026-12-24 (decisions.md Addendum 2026-12-24, Q1) | yes |
-| G-23 | NFR R-027 (T3 part), R-097, R-098: timeout behaviour, scheduler period, 10 000-transaction run in at most 60 s | T3 | CI job `t3` runs `sandbox/run.sh` and `cargo test --release --locked -- --ignored` in `backend/` | yes |
+| G-23 | NFR R-097, R-098: scheduler period, 10 000-transaction run in at most 60 s (until Y09 lands also the R-027 timeout test) | T3 | CI job `t3` runs `sandbox/run.sh` and `cargo test --release --locked -- --ignored` in `backend/` | yes |
 | G-24 | CI runs on the pipeline's default branch `budget-v2`, not only on the repository default branch `main` (v1 code) | T2 | `.github/workflows/ci.yml`: `budget-v2` in `on.push.branches`, so jobs `t1` and `t2` run on each push to `budget-v2`; the `t2` job `if` accepts `github.ref_name == 'budget-v2'`; the `steps` job sets `DEFAULT: budget-v2` as its base | yes |
 | G-25 | T3 tests the code of `budget-v2` | T3 | CI job `t3` runs on `workflow_dispatch` dispatched from `budget-v2` and checks out the dispatched ref (no `ref:` override); the nightly `schedule` runs `main`'s copy of `ci.yml` and stays unchanged (decisions.md Addendum 2026-12-23) | yes |
 | G-26 | G-19 exception: `cargo audit` ignores only advisories of crates that are in `backend/Cargo.lock` but in no build; each ignored ID has a comment that names the crate and states that it is not compiled; an entry is removed when the lock file no longer holds the crate | T2 | `[advisories] ignore` in `backend/.cargo/audit.toml`, read by `cargo audit` in `backend/` in CI jobs `t2` and `t3`: RUSTSEC-2026-0459 (libsqlite3-sys 0.30.1, sqlx-sqlite), RUSTSEC-2023-0071 (rsa 0.9.10, sqlx-mysql) (decisions.md Addendum 2026-12-23, cargo audit) | yes |
 | G-27 | ST-31: no database text in a client answer on any route | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (tests written by the steps that have R-103, R-107 and R-160) | yes |
+| G-28 | NFR R-202: `App.test.jsx` run time at least 10 % lower after F19 | T1 | Figures before and after in the commit message of F19 (ST-19), checked in the chain review; no timed check, because the run time depends on machine load | yes |
 
 ## Guardrail steps
 
