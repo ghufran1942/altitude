@@ -6,6 +6,9 @@ use crate::ynab::{
 };
 use std::collections::HashSet;
 
+/// The group whose categories can be card payment categories (D-17).
+const CARD_PAYMENT_GROUP: &str = "Credit Card Payments";
+
 /// One YNAB category group. `sort_hint`: export index in replace mode, `None` in delta (D-18).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupRecord {
@@ -54,13 +57,17 @@ pub struct CategoryChanges {
     pub rounded: u32,
 }
 
-/// Maps the plan's category groups and categories (R-041 to R-045, D-16). A skipped group or
-/// category keeps its place in the export index.
-pub fn map_categories(plan: &PlanDetail, _known: &Known, mode: SyncMode) -> CategoryChanges {
+/// Maps the plan's category groups and categories (R-041 to R-047, D-16, D-17). A skipped group or
+/// category keeps its place in the export index. The payment rule comes before the internal rule.
+pub fn map_categories(plan: &PlanDetail, known: &Known, mode: SyncMode) -> CategoryChanges {
     let mut changes = CategoryChanges::default();
     let mut internal_groups = HashSet::new();
+    let mut card_groups = HashSet::new();
     let replace = mode == SyncMode::Replace;
     for (index, group) in plan.category_groups.iter().enumerate() {
+        if group.name == CARD_PAYMENT_GROUP {
+            card_groups.insert(group.id.as_str());
+        }
         if group.internal {
             internal_groups.insert(group.id.as_str());
             changes.skipped_internal += 1;
@@ -74,18 +81,26 @@ pub fn map_categories(plan: &PlanDetail, _known: &Known, mode: SyncMode) -> Cate
         });
     }
     for (index, category) in plan.categories.iter().enumerate() {
-        if category.internal {
+        let group_id = &category.category_group_id;
+        let card_account_id = if card_groups.contains(group_id.as_str()) {
+            find_card_account(plan, known, &category.name)
+        } else {
+            None
+        };
+        if category.internal && card_account_id.is_none() {
             changes.skipped_internal += 1;
             continue;
         }
-        let group_id = &category.category_group_id;
         let in_internal_group = internal_groups.contains(group_id.as_str());
         changes.envelopes.push(EnvelopeRecord {
             ynab_id: category.id.clone(),
             name: category.name.clone(),
             group_ynab_id: (!in_internal_group).then(|| group_id.clone()),
-            kind: EnvelopeKind::Normal,
-            linked_account_ynab_id: None,
+            kind: match card_account_id {
+                Some(_) => EnvelopeKind::Payment,
+                None => EnvelopeKind::Normal,
+            },
+            linked_account_ynab_id: card_account_id,
             archived: category.hidden || category.deleted,
             sort_hint: replace.then_some(i32::try_from(index).unwrap_or(i32::MAX)),
         });
@@ -93,10 +108,25 @@ pub fn map_categories(plan: &PlanDetail, _known: &Known, mode: SyncMode) -> Cate
     changes
 }
 
+/// The YNAB id of the card account with this name: the first in the export, else the one in
+/// `Known.credit_accounts` if the export has no account with that id: the export is newer than
+/// the known name and type (R-046, R-047, D-17).
+fn find_card_account(plan: &PlanDetail, known: &Known, name: &str) -> Option<String> {
+    let exported = plan.accounts.iter().find(|account| {
+        account.name == name && matches!(account.r#type.as_str(), "creditCard" | "lineOfCredit")
+    });
+    if let Some(account) = exported {
+        return Some(account.id.clone());
+    }
+    let known_id = known.credit_accounts.get(name)?;
+    let in_export = plan.accounts.iter().any(|account| account.id == *known_id);
+    (!in_export).then(|| known_id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ynab::wire::{Category, CategoryGroup};
+    use crate::ynab::wire::{Account, Category, CategoryGroup};
 
     fn group(id: &str, hidden: bool, internal: bool, deleted: bool) -> CategoryGroup {
         CategoryGroup {
@@ -132,7 +162,38 @@ mod tests {
         }
     }
 
+    fn account(id: &str, name: &str, kind: &str) -> Account {
+        Account {
+            id: id.to_string(),
+            name: name.to_string(),
+            r#type: kind.to_string(),
+            on_budget: true,
+            closed: false,
+            balance: 0,
+            cleared_balance: 0,
+            uncleared_balance: 0,
+            transfer_payee_id: None,
+            deleted: false,
+        }
+    }
+
     fn map(
+        accounts: &[(&str, &str, &str)],  // (id, name, type)
+        credit_accounts: &[(&str, &str)], // Known: (name, id)
+        category_groups: Vec<CategoryGroup>,
+        categories: Vec<Category>,
+        mode: SyncMode,
+    ) -> CategoryChanges {
+        let accounts = accounts
+            .iter()
+            .map(|&(id, name, kind)| account(id, name, kind))
+            .collect();
+        map_accounts(accounts, credit_accounts, category_groups, categories, mode)
+    }
+
+    fn map_accounts(
+        accounts: Vec<Account>,
+        credit_accounts: &[(&str, &str)], // Known: (name, id)
         category_groups: Vec<CategoryGroup>,
         categories: Vec<Category>,
         mode: SyncMode,
@@ -141,7 +202,7 @@ mod tests {
             id: "p".to_string(),
             name: "P".to_string(),
             currency_format: None,
-            accounts: vec![],
+            accounts,
             payees: vec![],
             category_groups,
             categories,
@@ -149,7 +210,11 @@ mod tests {
             transactions: vec![],
             subtransactions: vec![],
         };
-        map_categories(&plan, &Known::default(), mode)
+        let mut known = Known::default();
+        for &(name, id) in credit_accounts {
+            known.credit_accounts.insert(name.into(), id.into());
+        }
+        map_categories(&plan, &known, mode)
     }
 
     // R-041, R-042, R-043, D-16, D-18, A19, S3-I141 to S3-I146, S1-I68: one record per
@@ -175,7 +240,7 @@ mod tests {
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             let input = groups.map(|(id, h, i, d)| group(id, h, i, d));
-            let out = map(input.to_vec(), vec![], mode);
+            let out = map(&[], &[], input.to_vec(), vec![], mode);
             let want = kept.map(|(id, archived, index)| {
                 record(id, archived, (mode == SyncMode::Replace).then_some(index))
             });
@@ -202,7 +267,7 @@ mod tests {
                 (vec![g0.clone()], vec![], 1),
                 (vec![], vec![], 0),
             ] {
-                let out = map(input, vec![], mode);
+                let out = map(&[], &[], input, vec![], mode);
                 assert_eq!(out.groups, records, "{mode:?}");
                 assert_eq!(out.skipped_internal, skipped, "{mode:?}");
             }
@@ -244,7 +309,7 @@ mod tests {
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             let input = categories.map(|(id, g, h, i, d)| category(id, g, h, i, d));
-            let out = map(groups.to_vec(), input.to_vec(), mode);
+            let out = map(&[], &[], groups.to_vec(), input.to_vec(), mode);
             let want = kept.map(|(id, group_id, archived, index)| EnvelopeRecord {
                 ynab_id: id.to_string(),
                 name: format!("name-{id}"),
@@ -267,10 +332,194 @@ mod tests {
         let c0 = category("c0", "g1", false, true, false);
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             for (input, skipped) in [(vec![c0.clone()], 1), (vec![], 0)] {
-                let out = map(vec![], input, mode);
+                let out = map(&[], &[], vec![], input, mode);
                 assert_eq!(out.envelopes, vec![], "{mode:?}");
                 assert_eq!(out.skipped_internal, skipped, "{mode:?}");
             }
+        }
+    }
+
+    const CARDS: &str = "Credit Card Payments";
+
+    // R-044, R-046, R-047, D-17: the record of a category in group "g"; `link` makes it a payment.
+    fn envelope(id: &str, name: &str, link: Option<&str>, hint: Option<i32>) -> EnvelopeRecord {
+        EnvelopeRecord {
+            ynab_id: id.to_string(),
+            name: name.to_string(),
+            group_ynab_id: Some("g".to_string()),
+            kind: match link {
+                Some(_) => EnvelopeKind::Payment,
+                None => EnvelopeKind::Normal,
+            },
+            linked_account_ynab_id: link.map(str::to_string),
+            archived: false,
+            sort_hint: hint,
+        }
+    }
+
+    fn named_group(id: &str, name: &str, internal: bool) -> CategoryGroup {
+        CategoryGroup {
+            name: name.to_string(),
+            ..group(id, false, internal, false)
+        }
+    }
+
+    fn named_category(id: &str, group: &str, name: &str, internal: bool) -> Category {
+        Category {
+            name: name.to_string(),
+            ..category(id, group, false, internal, false)
+        }
+    }
+
+    // R-045, R-046, R-047, D-17, S3-I136, S3-I153: the category "Visa" is a payment category,
+    // internal or not, only in the card group and only with a creditCard or lineOfCredit
+    // account of that name, from the export, else from Known. Otherwise it is normal, or
+    // skipped and counted when internal.
+    #[test]
+    fn map_categories_applies_the_payment_rule_in_both_modes() {
+        let visa = |kind| ("a9", "Visa", kind);
+        let card = visa("creditCard");
+        let checking = ("a1", "Visa", "checking");
+        let known: &[(&str, &str)] = &[("Visa", "a9")];
+        // (group name, export accounts, Known.credit_accounts, linked account)
+        type Case<'a> = (
+            &'a str,
+            &'a [(&'a str, &'a str, &'a str)],
+            &'a [(&'a str, &'a str)],
+            Option<&'a str>,
+        );
+        let cases: &[Case] = &[
+            (CARDS, &[card], &[], Some("a9")),
+            (CARDS, &[visa("lineOfCredit")], &[], Some("a9")),
+            (CARDS, &[], known, Some("a9")),
+            (CARDS, &[card], &[("Visa", "old")], Some("a9")),
+            (CARDS, &[checking], known, Some("a9")),
+            // the export has the known account with another type or name
+            (CARDS, &[visa("checking")], known, None),
+            (CARDS, &[("a9", "Amex", "creditCard")], known, None),
+            (CARDS, &[checking, card], &[], Some("a9")),
+            (CARDS, &[card, checking], &[], Some("a9")),
+            (CARDS, &[checking], &[], None),
+            (CARDS, &[visa("otherLiability")], &[], None),
+            (CARDS, &[visa("mortgage")], &[], None),
+            (CARDS, &[("a9", "visa", "creditCard")], &[], None),
+            (
+                CARDS,
+                &[("a9", "Amex", "creditCard")],
+                &[("Amex", "a9")],
+                None,
+            ),
+            (CARDS, &[], &[], None),
+            ("Bills", &[card], known, None),
+        ];
+        for mode in [SyncMode::Replace, SyncMode::Delta] {
+            for (row, &(group_name, accounts, credit, link)) in cases.iter().enumerate() {
+                for internal in [false, true] {
+                    let groups = vec![named_group("g", group_name, false)];
+                    let input = vec![named_category("c", "g", "Visa", internal)];
+                    let out = map(accounts, credit, groups, input, mode);
+                    let hint = (mode == SyncMode::Replace).then_some(0);
+                    let skipped = internal && link.is_none();
+                    let want = (!skipped).then(|| envelope("c", "Visa", link, hint));
+                    let at = format!("{mode:?}, row {row}, internal {internal}");
+                    assert_eq!(out.envelopes, Vec::from_iter(want), "{at}");
+                    assert_eq!(out.skipped_internal, u32::from(skipped), "{at}");
+                    assert_eq!(out.rounded, 0, "{at}");
+                }
+            }
+        }
+    }
+
+    // R-041 to R-046, D-18: each payment category links the account of its own name, keeps
+    // its export index, and follows the group id and archive rules of other categories.
+    #[test]
+    fn map_categories_links_each_payment_category_to_its_own_account() {
+        let accounts = [("a1", "Visa", "creditCard"), ("a2", "Line", "lineOfCredit")];
+        let groups = [
+            named_group("g", CARDS, false),
+            named_group("gi", CARDS, true),
+        ];
+        let categories = [
+            named_category("c0", "g", "Other", true),
+            named_category("c1", "g", "Line", true),
+            named_category("c2", "g", "Visa", false),
+            named_category("c3", "gi", "Visa", false),
+            Category {
+                hidden: true,
+                ..named_category("c4", "g", "Line", false)
+            },
+        ];
+        for mode in [SyncMode::Replace, SyncMode::Delta] {
+            let (g, c) = (groups.to_vec(), categories.to_vec());
+            let out = map(&accounts, &[("Store", "a3")], g, c, mode);
+            let hint = |index| (mode == SyncMode::Replace).then_some(index);
+            let want = [
+                envelope("c1", "Line", Some("a2"), hint(1)),
+                envelope("c2", "Visa", Some("a1"), hint(2)),
+                EnvelopeRecord {
+                    group_ynab_id: None,
+                    ..envelope("c3", "Visa", Some("a1"), hint(3))
+                },
+                EnvelopeRecord {
+                    archived: true,
+                    ..envelope("c4", "Line", Some("a2"), hint(4))
+                },
+            ];
+            assert_eq!(out.envelopes, want, "{mode:?}");
+            // the internal group gi and the internal category c0
+            assert_eq!(out.skipped_internal, 2, "{mode:?}");
+        }
+    }
+
+    // R-046: of two card accounts with one name, the first in export order is linked; closed
+    // and deleted flags do not count.
+    #[test]
+    fn map_categories_links_the_first_of_two_card_accounts_with_one_name() {
+        let open = |id| account(id, "Visa", "creditCard");
+        let line = |id| account(id, "Visa", "lineOfCredit");
+        let closed = |id| Account {
+            closed: true,
+            ..open(id)
+        };
+        let deleted = |id| Account {
+            deleted: true,
+            ..open(id)
+        };
+        let cases = [
+            ([open("a1"), line("a2")], "a1"),
+            ([line("a2"), open("a1")], "a2"),
+            ([closed("a1"), open("a2")], "a1"),
+            ([deleted("a1"), open("a2")], "a1"),
+        ];
+        for mode in [SyncMode::Replace, SyncMode::Delta] {
+            for (row, (accounts, link)) in cases.iter().enumerate() {
+                let groups = vec![named_group("g", CARDS, false)];
+                let input = vec![named_category("c", "g", "Visa", true)];
+                let out = map_accounts(accounts.to_vec(), &[], groups, input, mode);
+                let hint = (mode == SyncMode::Replace).then_some(0);
+                let want = [envelope("c", "Visa", Some(link), hint)];
+                assert_eq!(out.envelopes, want, "{mode:?}, row {row}");
+                assert_eq!(out.skipped_internal, 0, "{mode:?}, row {row}");
+            }
+        }
+    }
+
+    // R-045, R-046: in a delta without the category's group the group name is not known: the
+    // category is normal, or skipped and counted when internal, also with a card account.
+    #[test]
+    fn map_categories_gives_no_payment_when_the_delta_has_no_group() {
+        let card = ("a9", "Visa", "creditCard");
+        let delta = |accounts: &[(&str, &str, &str)], internal| {
+            let input = vec![named_category("c", "g", "Visa", internal)];
+            map(accounts, &[("Visa", "a9")], vec![], input, SyncMode::Delta)
+        };
+        for accounts in [&[card][..], &[]] {
+            let normal = delta(accounts, false);
+            assert_eq!(normal.envelopes, [envelope("c", "Visa", None, None)]);
+            assert_eq!(normal.skipped_internal, 0);
+            let internal = delta(accounts, true);
+            assert_eq!(internal.envelopes, []);
+            assert_eq!(internal.skipped_internal, 1);
         }
     }
 
