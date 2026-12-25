@@ -243,3 +243,53 @@ Goal: state what `SyncPanel` does during and after a run and while it reads the 
 - A82. The panel shows 11 counters with fixed labels and order (R-176), then the unknown account types (A13) and the balance differences (A20). It leaves out the archived, payee and deleted-part counters, `transfer_counterparts`, `skipped_internal`, `allocations_deleted`, and `months.skipped`, which also counts internal categories and would look like a fault. `GET /api/sync/ynab` still has them all.
 - A83. A counter that the report does not have gets no line, because `0` would say that the area was synced. A counter with value 0 is shown. The field names are those of the architecture `SyncReport`, so F16 needs no change when S04, S06, S08 and S10 land.
 - A84. After the first sync a null plan name or `last_run` is possible only in the type: the server stores both with the first ok run. The panel leaves out the line and shows no placeholder. After a failed run `report` is null (R-092), so no counter is shown.
+
+## Addendum 2026-12-25: third gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (35 lines from wave 3). Guardrails and skeleton have landed; the chains of wave 3 are built or being built. M12 is held back and has not started.
+
+**Q1.** In YNAB a user can move money between a budget account and a tracking account and divide that move over several categories. Altitude does not count a move between own accounts as spending (Q4). What does Altitude do with the division?
+
+**Answer:** Show it as one plain move, without the division. The parts are not stored; they are counted in `transactions.splits_skipped` (shown as `Split parts skipped`). This limits the Q5 answer (split support) to transactions of kind `normal`, in line with D-15.
+
+**Assumptions**
+
+API and forms
+
+- A85. The server uses the D-15 order: count, sum, envelope, transfer, kind; the first that applies wins (B05, B06).
+- A86. On a row that keeps its parts, an update that sets `amount_cents`, `envelope_id`, `transfer_account_id` or `kind` is checked on the resulting row and refused with the D-15 text. An update that sets none of them is not checked. The local store does the same (B06, F08).
+- A87. `splits: []` or `null` on create means "not split", as in an update. The count text applies from 1 part. The form leaves `splits` out for an unsplit new row, and sends `[]` when a split row becomes a transfer or a plain row. `splitError` does not change (B05, F08, F18).
+- A88. A split transaction counts as 1 transaction, equal to the number in the list. Only the money sums use the parts (F13).
+- A89. On a non-2xx answer, a timeout gives `Timeout` and an oversized body gives `TooLarge`; any other unreadable body keeps the status (R-024, R-026, R-027; as built in Y08).
+- A90. No route deletes an account, envelope or group, and a replace deletes everything. After a manual SQL deletion the other parts stay, and the next edit of amount or parts gets the sum text.
+
+Card payment envelopes (defect in R-046 and D-17)
+
+- A91. Group name = the group in the export, else `Category.category_group_name` (S3-I150), else unknown. Another group: normal. `Credit Card Payments`: the account already linked, else a card account of that name in the export (open before closed or deleted, then export order), else normal. Unknown: an envelope that is already a payment envelope stays one, with its account; else normal. A linked account that the export shows as no longer a card does not count.
+- A92. `Known.credit_accounts` is replaced by `Known.payment_categories` (YNAB category id to YNAB account id, read from linked payment envelopes). R-047 and R-066 change.
+- A93. The archived flag and group of a payment envelope follow R-044, also when its category is internal (as built).
+- A94. A group id without a link gives `group_id` null. R-044 is reworded; S26 tests it, also for a delta category whose internal group is absent.
+
+Order and completeness of the apply step
+
+- A95. Order: payees, transaction deletes, transaction upserts, split deletes, split upserts, payee renames. After an upsert, only the record's own one or two YNAB ids link to the row. If the other id had its own row, that row is deleted. `transactions.deleted` counts only rows that existed (S04, S05).
+- A96. Each transfer pair gives exactly one record. With equal signs the smaller id is the key, and the row is written from the outflow account. A deleted side gives no category. When a delta holds one side only: the category of an on-budget side counts, also none; with only the tracking side, the existing envelope stays; if only the side that is not kept arrives, payee, note and cleared of the existing row stay.
+- A97. A transaction that is the other side of a split part (R-057) also gives a delete of its id, so that an earlier row for it does not count twice.
+- A98. The digest does not say whether YNAB sends all parts of a changed parent (S2-R4, S3-R8). Safe rule: an existing part keeps its `sort_order`; a new part gets the parent's maximum + 1, in export order. The M05 hint is not used by the apply step (S06).
+- A99. A part whose parent link points to a deleted row is skipped and counted. Parts are stored only under rows of kind `normal` (Q1). `split_sum_mismatches` is counted from the database after the apply, because a delta with some of the parts gives false counts. Known limit of D-19: a split row that was cleared in Altitude and then changed in YNAB can come back without its unchanged parts; a replace repairs it.
+
+Test tools
+
+- A100. New chain `client-timeout`: T1 tests with a 100 to 500 ms timeout against a listener that never answers, and one that sends the header and stops. The result does not depend on machine speed. ST-39 gets this exception.
+- A101. New chain `sandbox-wait`: `sandbox/run.sh` waits up to 30 s for a running container and never removes it. If it is still not ready, it prints the log and exits 1. Only `--fresh` removes a running container. A stopped one is replaced. A lost race on the container name leads to waiting, and a Docker error is not read as "no container".
+- A102. New chain `app-test-speed`, step F19: `Heatmap.jsx` with CSS classes for the cells, `React.memo` and one date formatter; same look and tooltips; figures before and after in the commit (ST-19). The timeouts of `App.test.jsx` come from CPU work under load; the limit stays 5000 ms.
+
+As built, to be stated in the requirements
+
+- A103. A transfer pair adds at most 1 to `rounded`; a deleted row adds nothing; kept side deleted and other side live gives only the delete; amount 0 without a counterpart id stays on its own account; `transfer_transaction_id` without `transfer_account_id` is a plain transaction; date, note, payee and cleared come from the kept side, or from the side present (R-051, R-053 to R-055, R-059, R-062).
+- A104. A 2xx `/plans` body without `plans` gives `Parse` (S3-I75, D-38). The default "absent YNAB arrays are empty" covers the plan export only.
+- A105. Groups with equal `sort_order` and `created_at` keep the server order; an archived group that has rows keeps its heading (R-128).
+- A106. `last_run.status` `error` with a null error shows `Last sync <time>: failed` and no second line (R-138). `BudgetView` handles its own reload error with a toast, so `onSynced` never throws (F14).
+- A107. The rare lost sandbox connection gets no design change (A64). Reopen it after two failures in a row.
+- A108. M12 is reworded instead of adding steps to `transfer-sides` for the same work: it gives the delete of A97 and does not count split sums (A99).
+- A109. S11 corrects the two comments that R06 made false (`backend/src/routes/sync.rs`, `backend/tests/sync_api.rs`); `sync-control` goes after `error-text`.
