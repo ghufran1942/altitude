@@ -13,6 +13,7 @@
 use std::io::BufRead;
 use std::net::SocketAddr;
 
+use altitude_backend::config::YnabConfig;
 use altitude_backend::{import, realtime, AppState, Config};
 use anyhow::Context;
 use chrono::Duration;
@@ -179,13 +180,16 @@ async fn connect(url: &str) -> anyhow::Result<PgPool> {
         .await?)
 }
 
-async fn serve(pool: PgPool, args: ServeArgs) -> anyhow::Result<()> {
-    if args.jwt_secret.len() < 32 {
-        anyhow::bail!("JWT_SECRET must have at least 32 bytes");
-    }
-    altitude_backend::migrate(&pool).await?;
-
-    let config = Config {
+/// The settings of `serve`: its flags, and the YNAB variables read through `var`
+/// (R-099, R-100).
+fn build_config(args: ServeArgs, var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Config> {
+    let ynab = YnabConfig::from_values(
+        var("YNAB_TOKEN"),
+        var("YNAB_USER_EMAIL"),
+        var("YNAB_PLAN_ID"),
+        var("YNAB_SYNC_INTERVAL_MINUTES"),
+    )?;
+    Ok(Config {
         jwt_secret: args.jwt_secret.into_bytes(),
         access_ttl: Duration::seconds(args.access_ttl_secs),
         refresh_ttl: Duration::days(args.refresh_ttl_days),
@@ -195,13 +199,24 @@ async fn serve(pool: PgPool, args: ServeArgs) -> anyhow::Result<()> {
             .into_iter()
             .filter(|o| !o.is_empty())
             .collect(),
-    };
+        ynab,
+    })
+}
+
+async fn serve(pool: PgPool, args: ServeArgs) -> anyhow::Result<()> {
+    if args.jwt_secret.len() < 32 {
+        anyhow::bail!("JWT_SECRET must have at least 32 bytes");
+    }
+    let bind = args.bind;
+    let config = build_config(args, |name| std::env::var(name).ok())?;
+    altitude_backend::migrate(&pool).await?;
+
     let hub = realtime::Hub::new();
     hub.start(pool.clone());
     let app = altitude_backend::router(AppState::new(pool, config, hub));
 
-    let listener = tokio::net::TcpListener::bind(args.bind).await?;
-    tracing::info!(addr = %args.bind, "listening");
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    tracing::info!(addr = %bind, "listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
@@ -223,4 +238,82 @@ async fn shutdown() {
     let term = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = term => {} }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(jwt_secret: String) -> ServeArgs {
+        ServeArgs {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            jwt_secret,
+            access_ttl_secs: 900,
+            refresh_ttl_days: 30,
+            allow_signup: true,
+            cors_origins: vec![String::new(), "http://localhost".to_string()],
+        }
+    }
+
+    fn vars(interval: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            let value = match name {
+                "YNAB_TOKEN" => "tok",
+                "YNAB_USER_EMAIL" => "me@example.com",
+                "YNAB_PLAN_ID" => "p1",
+                "YNAB_SYNC_INTERVAL_MINUTES" => interval,
+                _ => return None,
+            };
+            Some(value.to_string())
+        }
+    }
+
+    // R-099, R-100: each variable reaches its own field; the flags reach theirs.
+    #[test]
+    fn build_config_fills_every_field() {
+        let config = build_config(args("x".repeat(32)), vars("15")).unwrap();
+        assert_eq!(config.jwt_secret, "x".repeat(32).into_bytes());
+        assert_eq!(config.access_ttl, Duration::minutes(15));
+        assert_eq!(config.refresh_ttl, Duration::days(30));
+        assert!(config.allow_signup);
+        assert_eq!(config.cors_origins, ["http://localhost"]);
+        let ynab = config.ynab.unwrap();
+        assert_eq!(ynab.token.expose(), "tok");
+        assert_eq!(ynab.user_email, "me@example.com");
+        assert_eq!(ynab.plan_id.as_deref(), Some("p1"));
+        assert_eq!(ynab.interval_minutes, 15);
+    }
+
+    // R-099: no variable set turns the sync off. R-100: a bad interval is an error.
+    #[test]
+    fn build_config_without_ynab_and_with_a_bad_interval() {
+        let off = build_config(args("x".repeat(32)), |_| None).unwrap();
+        assert!(off.ynab.is_none());
+        let err = build_config(args("x".repeat(32)), vars("4")).unwrap_err();
+        let text = "YNAB_SYNC_INTERVAL_MINUTES must be 0 or 5..1440";
+        assert_eq!(err.to_string(), text);
+    }
+
+    // `serve` checks its settings first and returns the error, so a closed pool, which
+    // refuses every connection at once, is enough.
+    #[tokio::test]
+    async fn serve_refuses_a_short_jwt_secret() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .unwrap();
+        pool.close().await;
+        let too_short = "JWT_SECRET must have at least 32 bytes";
+        let err = serve(pool.clone(), args("x".repeat(31))).await.unwrap_err();
+        assert_eq!(err.to_string(), too_short);
+        // 32 bytes are enough: `serve` goes on and fails at the database.
+        let err = serve(pool.clone(), args("x".repeat(32))).await.unwrap_err();
+        assert_ne!(err.to_string(), too_short);
+        // R-100: `serve` reads the process environment, and a bad interval stops it before it
+        // uses the database. Only this test calls `serve`, so only this test sees the variable.
+        std::env::set_var("YNAB_SYNC_INTERVAL_MINUTES", "4");
+        let err = serve(pool, args("x".repeat(32))).await.unwrap_err();
+        std::env::remove_var("YNAB_SYNC_INTERVAL_MINUTES");
+        let text = "YNAB_SYNC_INTERVAL_MINUTES must be 0 or 5..1440";
+        assert_eq!(err.to_string(), text);
+    }
 }

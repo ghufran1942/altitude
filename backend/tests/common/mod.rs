@@ -52,13 +52,21 @@ impl DbGuard {
     pub async fn drop_db(self, pool: PgPool) {
         pool.close().await;
         let mut conn = self.admin.connect().await.unwrap();
-        sqlx::query(&format!(
-            "drop database if exists {} with (force)",
-            self.name
-        ))
+        // Not `with (force)`: it fails when an autovacuum worker is in the database,
+        // which the application role may not end. `pool.close()` can leave a session
+        // open, so end those of this role; the plain drop stops the workers itself.
+        sqlx::query(
+            "select pg_terminate_backend(pid) from pg_stat_activity
+             where datname = $1 and usename = current_user",
+        )
+        .bind(&self.name)
         .execute(&mut conn)
         .await
         .unwrap();
+        sqlx::query(&format!("drop database if exists {}", self.name))
+            .execute(&mut conn)
+            .await
+            .unwrap();
     }
 }
 

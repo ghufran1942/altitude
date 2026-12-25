@@ -97,7 +97,10 @@ dump=""; for _ in $(seq 1 30); do dump=$(ls "$tmp"/cloud-backups/altitude-*.dump
 if [ -n "$dump" ]; then
   pass "standby wrote a backup: $(basename "$dump")"
   n=$(cloud exec -T backup pg_restore --list "/backups/$(basename "$dump")" | grep -c "TABLE DATA public" || true)
-  check "backup holds the 8 tables and the migration history" "$n" 9
+  want=$(main exec -T db psql -U altitude -d altitude -tAc "select count(*) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'" || true)
+  # An empty or zero count must fail, not match an empty backup.
+  [ "${want:-0}" -gt 0 ] || want="a table count above 0 on main"
+  check "backup holds every table of main" "$n" "$want"
 else
   fail "standby wrote no backup"
 fi
