@@ -387,7 +387,7 @@ pub async fn run_every(pool: PgPool, cfg: YnabConfig, period: std::time::Duratio
 | `lib/budget/allocations.js` | `indexAllocations(rows)` -> `Map(envelope_id -> amount_cents)`; `barReference({limitCents, allocationCents, baselineCents})` -> `{cents, source: "limit" \| "assigned" \| "avg"} \| null` (D-21) |
 | `lib/budget/budgetStore.js`, `lib/budget/localBudgetStore.js` | new: `listCategoryGroups(userId)`, `createCategoryGroup(userId, group)`, `updateCategoryGroup(id, patch)`, `listAllocations(userId, month)`; changed: `createTransaction` and `updateTransaction` accept `splits`; `listMonth` rows carry `splits` |
 | `lib/budget/syncStore.js` | `getSyncStatus()` -> `SyncStatus \| null` (404 -> `null`); `runSync({replace})` -> `SyncReport` |
-| `components/budget/SyncPanel.jsx` | `SyncPanel({C, font, onSynced, onToast})` |
+| `components/budget/SyncPanel.jsx` | `SyncPanel({C, font, onSynced, onToast})`; reads the status itself on mount and after each run; `onSynced(report)` after a successful run only, return value not used; `onToast(text)` after a failed run or a failed status read; one run at a time (D-50 to D-52) |
 | `components/budget/SplitEditor.jsx` | `SplitEditor({C, font, amountCents, envelopes, accounts, value, onChange})` |
 
 ### Existing public interfaces and what callers observe
@@ -466,6 +466,9 @@ pub async fn run_every(pool: PgPool, cfg: YnabConfig, period: std::time::Duratio
 | D-47 | Stored reports are read with `#[serde(default)]` on the stats structs. | Clear `last_report` on upgrade | A new counter must not make `GET /api/sync/ynab` fail; decisions.md A47. |
 | D-48 | Run instants are cut to whole microseconds when they are taken. | Tolerance in tests | `timestamptz` holds microseconds; stored times and logged `duration_ms` agree; decisions.md A55. |
 | D-49 | After the first sync `SyncPanel` shows a `Replace everything` section below `Sync now`, with the same tick box and `Replace and sync` button as the first sync. | API only | A changed `YNAB_PLAN_ID` needs a replace (D-5); decisions.md Addendum 2026-12-25, Q3. |
+| D-50 | `SyncPanel` allows one run at a time: its controls are disabled from the click until the status read after the run has ended. The click clears the tick. A successful run calls `onSynced(report)`, also when the panel is closed by then; `BudgetView` then reloads the month on show and clears the envelope filter. | Keep the tick for a retry | A replace deletes all budget data, so each one needs its own tick; decisions.md A72 to A75, A79. |
+| D-51 | `SyncStatus` gets no `running` field and the panel does not poll; a run of another client or of the scheduler is seen as 409 `a sync is already running` and handled as a failed run. | `running` field with polling | The server lock already prevents two runs (D-8); decisions.md A77. |
+| D-52 | The panel shows `Loading…` while the status loads, `YNAB sync is not available.` for `null`, and the error text with `Try again` for a failed read; none of the three shows a sync control. | Keep the last status after a failed read | An old status can offer the wrong controls; decisions.md A78. |
 
 ## Testing
 
