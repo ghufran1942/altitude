@@ -212,3 +212,14 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (58 lines
 - A65. The size of M02, S02 and R02 needs no action, because no landed step changes.
 - A66. No open entry in `conflicts.md` affects this revision. K2 is settled by A10 and D-38.
 - A67. Review fixes made landed steps grow after their first commit: S17 254 to 353 lines, R01 238 to 343, S19 259 to 323, R02 335 to 382. The limit is 400. A step planned near or above 250 lines, tests included, is split in the plan.
+
+## Addendum 2026-12-25: splitError contract
+
+Goal: resolve the contradiction between R-127 and `splitError(amountCents, splits)`. No human question; no step changes.
+
+**Assumptions**
+
+- A68. R-127 covers only what the two arguments show: the part count first, then the sum, else `null`. The signature stays.
+- A69. The three parent texts of D-15 (envelope, transfer, kind) come from the server (R-122) and, because offline mode has no server, from `localBudgetStore.js` (D-24, R-133). Step F08 adds the local check; F17 adds only the totals. F12 and F18 do not check the parent: `TransactionForm` already shows the error text that a save throws. R-143 is unchanged.
+- A70. `splits` in `splitError` is always an array. The result for `null` or `undefined` is not part of the contract. A caller first decides whether there are parts to check, because `[]` gives the count text, but `[]` or `null` in an update removes the parts (D-15).
+- A71. A part row of `expandSplits` has the fields that R-126 names. Every other field (`note`, `cleared`, `splits` and the rest) is not part of the contract. F13 and F17 read only the R-126 fields of a part row and do not expand the result again. R-126 is unchanged.
