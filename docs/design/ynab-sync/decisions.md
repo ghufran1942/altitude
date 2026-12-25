@@ -223,3 +223,19 @@ Goal: resolve the contradiction between R-127 and `splitError(amountCents, split
 - A69. The three parent texts of D-15 (envelope, transfer, kind) come from the server (R-122) and, because offline mode has no server, from `localBudgetStore.js` (D-24, R-133). Step F08 adds the local check; F17 adds only the totals. F12 and F18 do not check the parent: `TransactionForm` already shows the error text that a save throws. R-143 is unchanged.
 - A70. `splits` in `splitError` is always an array. The result for `null` or `undefined` is not part of the contract. A caller first decides whether there are parts to check, because `[]` gives the count text, but `[]` or `null` in an update removes the parts (D-15).
 - A71. A part row of `expandSplits` has the fields that R-126 names. Every other field (`note`, `cleared`, `splits` and the rest) is not part of the contract. F13 and F17 read only the R-126 fields of a part row and do not expand the result again. R-126 is unchanged.
+
+## Addendum 2026-12-25: SyncPanel behaviour
+
+Goal: state what `SyncPanel` does during and after a run and while it reads the status. No human question; no new step.
+
+**Assumptions**
+
+- A72. From the click until the status read after the run has ended, all buttons and the tick box are disabled. The labels stay (as `Save` in `PaycheckForm.jsx`) and the panel shows `Syncing…`, because a run can take a minute. The dialog can still be closed.
+- A73. The click that starts a run clears the tick, whatever the result, as `Clear` in `AccountManager` drops its confirmation before the call. A retry after a failed replace needs a new tick.
+- A74. The status is read again after every run, successful or failed. The panel shows the last run and its counts from that status, not from the answer of `runSync`.
+- A75. `onSynced(report)` is called once per successful run, before the status is read again, also when the panel was closed during the run. A failed run does not call it: the server rolled back. A successful run sends no toast; a failed run sends one toast with the server text and the default toast kind.
+- A76. When the answer is lost (no connection, proxy timeout), the run can still commit on the server. The panel treats it as a failed run. The budget on show can then be old until it is loaded again; the status shows the outcome when it is next read.
+- A77. The landed status has no `running` field, and none is added. A run of the scheduler or of another client is seen only as 409 `a sync is already running`, which is a failed run for the panel. The panel does not poll.
+- A78. While the status loads the panel shows `Loading…`, as `BudgetView` does. `null` gives `YNAB sync is not available.`. A failed status read gives the error text in the panel and in a toast, as the budget forms do, and a `Try again` button. The disclaimer is shown in every state.
+- A79. `BudgetView` answers `onSynced` with a reload for the month on show at that moment, and clears the envelope filter as `clearAccount` does, because a replace gives every envelope a new id.
+- A80. F05 is near 250 lines with tests, so the rules for the status states and for a closed panel are in F15.
