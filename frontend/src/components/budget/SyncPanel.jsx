@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { getSyncStatus, runSync } from "../../lib/budget/syncStore.js";
+import { money } from "../../lib/budget/money.js";
+import { fmtDeadline } from "../../lib/dates.js";
 import { smallBtn } from "./BudgetForms.jsx";
 
 /* S1-R25, verbatim: YNAB requires this text. */
@@ -8,6 +10,43 @@ const DISCLAIMER =
 
 const REPLACE_LABEL =
   "Delete all accounts, envelopes, category groups, transactions and allocations in Altitude, clear the paycheck account split, then import from YNAB";
+
+/* The report of a run as text lines. A stored report can lack counters; an
+   absent one gets no line, because a 0 would say that the area was synced. */
+function reportLines(report) {
+  const { accounts = {}, categories = {}, months = {}, transactions = {} } = report;
+  const counters = [
+    ["Accounts updated", accounts.upserted],
+    ["Category groups updated", categories.groups_upserted],
+    ["Envelopes updated", categories.envelopes_upserted],
+    ["Assigned amounts updated", months.allocations_upserted],
+    ["Transactions updated", transactions.upserted],
+    ["Transactions deleted", transactions.deleted],
+    ["Transactions skipped", transactions.skipped],
+    ["Split parts updated", transactions.splits_upserted],
+    ["Split parts skipped", transactions.splits_skipped],
+    ["Split sums that differ", transactions.split_sum_mismatches],
+    ["Amounts rounded", report.rounded_amounts],
+  ];
+  const counterLines = counters.filter(([, n]) => n != null).map(([label, n]) => `${label}: ${n}`);
+  const types = accounts.unknown_types ?? [];
+  const typeLines = types.length > 0 ? [`Unknown account types: ${types.join(", ")}`] : [];
+  const balanceLines = (report.balance_differences ?? []).map((d) =>
+    `Balance of ${d.name}: Altitude ${money(d.altitude_cents)}, YNAB ${money(d.ynab_cents)}`);
+  return [...counterLines, ...typeLines, ...balanceLines];
+}
+
+/** The time, result, error text and report of the last run. */
+function LastRun({ C, run }) {
+  const failed = run.status === "error";
+  return (
+    <div style={{ lineHeight: 1.5 }}>
+      <div>{`Last sync ${fmtDeadline(run.finished_at)}: ${failed ? "failed" : "OK"}`}</div>
+      {failed && run.error && <div style={{ color: C.danger }}>{run.error}</div>}
+      {run.report && reportLines(run.report).map((line, i) => <div key={i}>{line}</div>)}
+    </div>
+  );
+}
 
 /**
  * Starts a YNAB sync, one run at a time. A replace run deletes the whole
@@ -32,16 +71,20 @@ export function SyncPanel({ C, font, onSynced, onToast }) {
     setBusy(true);
     setTicked(false);
     try {
-      onSynced(await runSync({ replace }));
-    } catch (e) {
-      onToast(e.message);
-    }
-    // The controls stay disabled until the new status is known.
-    try {
-      await readStatus();
+      // Only a rejected runSync is a failed run: an error thrown by onSynced
+      // gets no toast and goes on to the caller.
+      await runSync({ replace }).then(
+        (report) => { onSynced(report); },
+        (e) => { onToast(e.message); },
+      );
     } finally {
-      running.current = false;
-      setBusy(false);
+      // The controls stay disabled until the new status is known.
+      try {
+        await readStatus();
+      } finally {
+        running.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -60,6 +103,16 @@ export function SyncPanel({ C, font, onSynced, onToast }) {
             style={{ ...smallBtn(C, font), background: C.danger, color: C.accentInk,
               border: `1px solid ${C.danger}`, opacity: canReplace ? 1 : 0.5 }}>
             Replace and sync
+          </button>
+        </div>
+      )}
+      {status && status.first_sync_done && (
+        <div>
+          {status.plan_name != null && <div style={{ lineHeight: 1.5 }}>{`Plan: ${status.plan_name}`}</div>}
+          {status.last_run && <LastRun C={C} run={status.last_run} />}
+          <button onClick={() => startRun(false)} disabled={busy}
+            style={{ ...smallBtn(C, font), marginTop: 12, opacity: busy ? 0.5 : 1 }}>
+            Sync now
           </button>
         </div>
       )}

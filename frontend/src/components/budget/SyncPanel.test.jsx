@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api.js";
+import { fmtDeadline } from "../../lib/dates.js";
 import { getSyncStatus, runSync } from "../../lib/budget/syncStore.js";
 import { themeFor } from "../../theme/tokens.js";
 import { SyncPanel } from "./SyncPanel.jsx";
@@ -61,6 +62,59 @@ async function expectIdle() {
   expect(screen.getByRole("checkbox", { name: TICK })).not.toBeChecked();
   expect(replaceButton()).toBeDisabled();
 }
+
+// R-138, R-176 to R-178 (D-53). A fixed past date, so that fmtDeadline gives date and time.
+const FINISHED = "2025-03-05T13:30:00Z";
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+const OK = oneLine(`Last sync ${fmtDeadline(FINISHED)}: OK`);
+const FAILED = oneLine(`Last sync ${fmtDeadline(FINISHED)}: failed`);
+const ERROR = "YNAB HTTP 401 (401 unauthorized): token invalid or revoked";
+
+// The 11 counters have the values n[0] to n[10]; the other SyncReport counters must not be shown.
+const fullReport = (n) => ({
+  mode: "delta", plan_id: "p1", plan_name: "Report plan", server_knowledge: 90,
+  accounts: { upserted: n[0], archived: 91, unknown_types: [] },
+  categories: { groups_upserted: n[1], envelopes_upserted: n[2], groups_archived: 92, envelopes_archived: 93 },
+  months: { allocations_upserted: n[3], allocations_deleted: 94 },
+  transactions: { upserted: n[4], deleted: n[5], skipped: n[6], splits_upserted: n[7], splits_skipped: n[8],
+    split_sum_mismatches: n[9] },
+  rounded_amounts: n[10],
+  balance_differences: [],
+});
+const counterLines = (n) => [
+  "Accounts updated", "Category groups updated", "Envelopes updated", "Assigned amounts updated",
+  "Transactions updated", "Transactions deleted", "Transactions skipped", "Split parts updated",
+  "Split parts skipped", "Split sums that differ", "Amounts rounded",
+].map((label, i) => `${label}: ${n[i]}`);
+const ONE_TO_11 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const ZEROS = Array(11).fill(0);
+// The report of the landed skeleton: most counters are absent.
+const skeleton = {
+  ...fullReport(ZEROS), accounts: { upserted: 3 }, categories: {}, months: {}, transactions: {},
+};
+const differing = {
+  ...skeleton,
+  accounts: { upserted: 3, unknown_types: ["cd", "ira"] },
+  balance_differences: [
+    { account_id: "a2", name: "Visa", altitude_cents: 9900, ynab_cents: 10000 },
+    { account_id: "a1", name: "Cash", altitude_cents: -500, ynab_cents: 0 },
+  ],
+};
+
+const ran = (report, status = "ok", error = null) => ({
+  ...after, last_run: { started_at: "2025-03-04T09:15:00Z", finished_at: FINISHED, status, error, report },
+});
+
+// Every shown text of the form "<label>: <value>", in document order, one per element.
+const lines = (container) => [...container.querySelectorAll("*")]
+  .filter((el) => el.children.length === 0)
+  .map((el) => oneLine(el.textContent))
+  .filter((text) => /:( |$)/.test(text));
+
+const syncButton = () => screen.findByRole("button", { name: "Sync now" });
+
+// R-167: two clicks in one act, so React draws nothing between them.
+const clickTwice = (button) => act(async () => { button.click(); button.click(); });
 
 beforeEach(() => {
   vi.mocked(getSyncStatus).mockReset();
@@ -155,5 +209,106 @@ describe("SyncPanel", () => {
     await user.click(replaceButton());
     expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: true }], [{ replace: true }]]);
     await waitFor(() => expect(screen.queryByText("Syncing…")).not.toBeInTheDocument());
+  });
+
+  // R-167 (D-50)
+  it("sends one run for two Replace and sync clicks in the same tick", async () => {
+    const { user } = renderPanel(before);
+    await user.click(await tickBox());
+    await clickTwice(replaceButton());
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: true }]]);
+  });
+
+  // R-167
+  it("sends one run for two Sync now clicks in the same tick", async () => {
+    renderPanel(after);
+    await clickTwice(await syncButton());
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }]]);
+  });
+
+  // R-138
+  it("offers no Sync now before the first sync", async () => {
+    renderPanel(before);
+    await tickBox();
+    expect(screen.queryByRole("button", { name: "Sync now" })).not.toBeInTheDocument();
+  });
+
+  // R-138, R-176, R-177, R-178
+  it.each([
+    ["all 11 counters in order", ran(fullReport(ONE_TO_11)), ["Plan: Home", OK, ...counterLines(ONE_TO_11)]],
+    ["counters of 0", ran(fullReport(ZEROS)), ["Plan: Home", OK, ...counterLines(ZEROS)]],
+    ["no line for an absent counter", ran(skeleton),
+      ["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0"]],
+    ["unknown types, then balance differences", ran(differing),
+      ["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0", "Unknown account types: cd, ira",
+        "Balance of Visa: Altitude $99.00, YNAB $100.00", "Balance of Cash: Altitude -$5.00, YNAB $0.00"]],
+    ["a failed run without a report", ran(null, "error", ERROR), ["Plan: Home", FAILED, ERROR]],
+    ["a failed run with a null error", ran(null, "error"), ["Plan: Home", FAILED]],
+    ["no plan name", { ...ran(skeleton), plan_name: null },
+      [OK, "Accounts updated: 3", "Amounts rounded: 0"]],
+    ["no last run", after, ["Plan: Home"]],
+    ["no plan name and no last run", { ...after, plan_name: null }, []],
+  ])("shows the plan, the last run and its report: %s", async (_case, status, expected) => {
+    const { container } = renderPanel(status);
+    expect(await syncButton()).toBeEnabled();
+    expect(lines(container)).toStrictEqual(expected);
+    // Also finds a text without a colon, which lines() leaves out.
+    expect(oneLine(container.textContent).split("Sync now")[0]).toBe(expected.join(""));
+    expect(container.textContent).not.toMatch(/null|undefined/);
+  });
+
+  // R-138, R-167, R-169, R-170, R-171 (D-50, D-51)
+  it.each([
+    ["succeeds", null],
+    ["fails", new ApiError(502, ERROR)],
+    ["is refused", new ApiError(409, "a sync is already running")],
+  ])("runs Sync now once, stays busy and shows the new status when the run %s", async (_case, failure) => {
+    const run = deferred();
+    const read = deferred();
+    runSync.mockReturnValue(run.promise);
+    const { container, user, onSynced, onToast } = renderPanel(after);
+    const button = await syncButton();
+    getSyncStatus.mockReturnValue(read.promise);
+    await user.click(button);
+    const expectSyncing = () => {
+      expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+      expect(screen.getByText("Syncing…")).toBeInTheDocument();
+    };
+    expectSyncing();
+    await user.click(button);
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }]]);
+
+    const answer = fullReport(ONE_TO_11);
+    if (failure) run.reject(failure);
+    else run.resolve(answer);
+    await waitFor(() => expect(getSyncStatus).toHaveBeenCalledTimes(2));
+    expectSyncing();
+    expect(onSynced.mock.calls).toStrictEqual(failure ? [] : [[answer]]);
+
+    // The new status differs from the runSync answer.
+    read.resolve(failure ? ran(null, "error", failure.message) : ran(skeleton));
+    await waitFor(() => expect(screen.queryByText("Syncing…")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeEnabled();
+    expect(lines(container)).toStrictEqual(failure
+      ? ["Plan: Home", FAILED, ...(failure.message.includes(": ") ? [failure.message] : [])]
+      : ["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0"]);
+    if (failure) expect(screen.getByText(failure.message)).toBeInTheDocument();
+    expect(onToast.mock.calls.map((call) => call[0])).toStrictEqual(failure ? [failure.message] : []);
+    expect(onSynced).toHaveBeenCalledTimes(failure ? 0 : 1);
+    expect(runSync).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Sync now" }));
+    expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }], [{ replace: false }]]);
+    await waitFor(() => expect(screen.queryByText("Syncing…")).not.toBeInTheDocument());
+  });
+
+  // R-169
+  it("shows Sync now and the data of the new status after the first sync", async () => {
+    const { container, user } = renderPanel(before);
+    await user.click(await tickBox());
+    getSyncStatus.mockResolvedValue(ran(skeleton));
+    await user.click(replaceButton());
+    expect(await syncButton()).toBeEnabled();
+    expect(lines(container)).toStrictEqual(["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0"]);
   });
 });
