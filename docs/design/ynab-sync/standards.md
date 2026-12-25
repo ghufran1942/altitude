@@ -4,7 +4,7 @@
 
 | Item | Value |
 | --- | --- |
-| Languages | Rust 2021 (`backend/`, Axum 0.8, sqlx 0.8, Tokio); JavaScript ES modules with React 18 JSX (`frontend/`, Vite, Vitest); SQL for PostgreSQL 16 (`database/migrations/`, `database/tests/`); Docker Compose YAML and env files (`deploy/`) |
+| Languages | Bash (`sandbox/`); Rust 2021 (`backend/`, Axum 0.8, sqlx 0.8, Tokio); JavaScript ES modules with React 18 JSX (`frontend/`, Vite, Vitest); SQL for PostgreSQL 16 (`database/migrations/`, `database/tests/`); Docker Compose YAML and env files (`deploy/`) |
 | Domain | Personal finance web service; import of financial data from a third-party REST API (data pipeline); one third-party credential held by the server (security-sensitive) |
 | Toolchain in the repository | `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test`, Vitest, `vite build`, `sandbox/test-db.sh`, `cargo audit`, `npm audit`, gitleaks (CI t2) |
 
@@ -77,7 +77,7 @@ Pure modules (ST-11, ST-12):
 | ST-36 | Tests at T0 and T1 open no network connection outside the local machine; the YNAB client is tested against a local fake server. | A23; `.devteam/config` CHECK_T1 comment | review: a test that uses a host other than `127.0.0.1`, `localhost` or the sandbox database |
 | ST-37 | `localBudgetStore.js` exports every function that `budgetStore.js` exports; its only extra exports are `seedSampleBudget` and `clearLocalBudget`. | `frontend/src/lib/budget/localBudgetStore.js` header | archtest: `frontend/src/lib/budget/arch.test.js` compares the export names of both modules |
 | ST-38 | Frontend code that catches an error either shows it (toast, inline text) or throws an `Error` with a message; no empty `catch`. | Default style (errors as values) | review: an empty `catch` block or a `catch` that only logs, in a diff under `frontend/src/lib/budget/` or `frontend/src/components/budget/` |
-| ST-39 | A test that depends on wall-clock time (sleep, timeout, elapsed time) is `#[ignore]` in Rust and runs only at T3. | Tier rules (guardrails) | review: a test with `sleep`, `timeout`, `Instant` or `elapsed` that is not `#[ignore]` |
+| ST-39 | A test that depends on wall-clock time (sleep, timeout, elapsed time) is `#[ignore]` in Rust and runs only at T3. Exception: a test may wait for a client timeout of 100 to 500 ms against a local listener that never completes its answer, because a slow machine gives the same result later (decisions.md A100). | Tier rules (guardrails) | review: a test with `sleep`, `timeout`, `Instant` or `elapsed` that is not `#[ignore]` and is not a client timeout test in `backend/tests/ynab_client_errors.rs` |
 | ST-40 | Every backend dependency has a licence in the allow list of `backend/deny.toml`. | Registry, Rust row | lint: `cargo deny check licenses` |
 | ST-41 | No new crate or npm package is added. `reqwest` moves from `[dev-dependencies]` to `[dependencies]` with the same features. | Q1 decision | review: a change to the dependency tables of `backend/Cargo.toml` or `frontend/package.json` |
 | ST-42 | Each sync run stores its outcome (status, error text or report, start and end instant) in `ynab_sync_state` and writes one `info` log line with mode, duration, and counts or error text. A run that panics is a failed run. Two exceptions store nothing: a refused run (`FirstSyncRequired`, `PlanChanged`, `Busy`, `Standby`) and a run cut off by a server stop or crash (decisions.md A52 to A54). | Registry, financial domain (audit trail) | review: a code path in `backend/src/ynab/sync.rs` that ends a run without both writes and is not one of the two exceptions |
@@ -102,6 +102,8 @@ Order: digest > domain safety standard > language standard > default style. No d
 | ST-09 archtest (substring match on the whole file) against unit-test names and comments in `wire.rs` | The archtest stays as written (decisions.md A42). Test names and comments in `wire.rs` do not contain `_currency`, `_formatted`, `f32` or `f64`. |
 | ST-31 against `invalid value: <database message>`, which `From<sqlx::Error>` in `backend/src/error.rs` sends on the accounts, envelopes, transactions and paycheck routes (Hyrum's Law) | ST-31. The client gets `invalid value`; the status stays 400 (decisions.md Addendum 2026-12-25, Q1). |
 | ST-31 against the full database text in `ynab_sync_state.last_error` | Both hold: the full text stays in the table and in the log; `GET /api/sync/ynab` shows `database error` (decisions.md A59). |
+| ST-39 (wall-clock tests only at T3) against a timeout that only an ignored test proves (`client.rs`, gap log Y08) | The exception in ST-39: the listener never completes its answer, so only the timeout can end the call (decisions.md A100). |
+| ST-28 (every entity not applied is counted) against a split part whose parent row is not of kind `normal` | Both hold: the part is not stored and is counted in `transactions.splits_skipped` (decisions.md Addendum third gap revision, Q1). |
 | ST-42 against a run cut off by a server stop or crash | The run stores no outcome; its transaction rolls back and the next scheduled run repeats the work. Shutdown does not wait for a run (decisions.md A54). |
 
 ## Exceptions
