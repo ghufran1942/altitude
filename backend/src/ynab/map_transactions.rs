@@ -2,7 +2,7 @@
 
 use crate::ynab::model::Known;
 use crate::ynab::money::cents_from_milliunits;
-use crate::ynab::wire::{PlanDetail, Transaction};
+use crate::ynab::wire::{PlanDetail, SubTransaction, Transaction};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 
@@ -42,6 +42,20 @@ pub struct TransactionRecord {
     pub cleared: bool,
 }
 
+/// One part of a split transaction. Ids are YNAB ids.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitRecord {
+    pub ynab_id: String,
+    pub parent_ynab_id: String,
+    pub amount_cents: i64,
+    pub category_ynab_id: Option<String>,
+    pub transfer_account_ynab_id: Option<String>,
+    pub payee: Option<String>,
+    pub payee_ynab_id: Option<String>,
+    pub note: Option<String>,
+    pub sort_hint: Option<i32>,
+}
+
 /// One YNAB payee that is not deleted (R-052).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PayeeRecord {
@@ -49,19 +63,22 @@ pub struct PayeeRecord {
     pub name: String,
 }
 
-/// `deletes` and `payee_deletes` hold YNAB ids. Lists keep export order.
+/// `deletes`, `split_deletes` and `payee_deletes` hold YNAB ids. Lists keep export order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TransactionChanges {
     pub upserts: Vec<TransactionRecord>,
     pub deletes: Vec<String>,
+    pub splits: Vec<SplitRecord>,
+    pub split_deletes: Vec<String>,
     pub payees: Vec<PayeeRecord>,
     pub payee_deletes: Vec<String>,
     pub rounded: u32,
 }
 
 /// Maps the plan's payees (R-052, D-32) and transactions (R-051, R-059). A transfer pair gives one
-/// record (R-053). A deleted transaction gives only a delete; its amount is not converted, so it
-/// adds nothing to `rounded` (R-062).
+/// record (R-053). Each subtransaction gives a split record (R-058) or a split delete (R-059).
+/// A deleted transaction or subtransaction gives only a delete; its amount is not converted, so
+/// it adds nothing to `rounded` (R-062).
 pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges {
     let payees = plan
         .payees
@@ -93,14 +110,14 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
         .iter()
         .filter(|tx| !tx.deleted)
         .filter_map(|tx| {
-            let payee = payee_name(tx, &export_payees, known);
+            let payee = payee_name(tx.payee_id.as_deref(), &export_payees, known);
             match &tx.transfer_account_id {
                 Some(to) => transfer_record(tx, to, payee, &export_transactions),
                 None => Some(plain_record(tx, payee)),
             }
         })
         .collect();
-    let rounded = mapped.iter().map(|(_, rounded)| u32::from(*rounded)).sum();
+    let mut rounded = mapped.iter().map(|(_, rounded)| u32::from(*rounded)).sum();
     let upserts = mapped.into_iter().map(|(record, _)| record).collect();
     let deletes = plan
         .transactions
@@ -108,22 +125,41 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
         .filter(|tx| tx.deleted)
         .map(|tx| tx.id.clone())
         .collect();
+    let mut splits = Vec::new();
+    let mut split_deletes = Vec::new();
+    // Parent id -> number of its parts seen so far, deleted ones included (R-058).
+    let mut parts_seen: HashMap<&str, i32> = HashMap::new();
+    for part in &plan.subtransactions {
+        let seen = parts_seen.entry(part.transaction_id.as_str()).or_insert(0);
+        let index = *seen;
+        *seen += 1;
+        if part.deleted {
+            split_deletes.push(part.id.clone());
+            continue;
+        }
+        let payee = payee_name(part.payee_id.as_deref(), &export_payees, known);
+        let (record, was_rounded) = split_record(part, payee, index);
+        splits.push(record);
+        rounded += u32::from(was_rounded);
+    }
     TransactionChanges {
         upserts,
         deletes,
+        splits,
+        split_deletes,
         payees,
         payee_deletes,
         rounded,
     }
 }
 
-/// The payee name from the export, else from `Known`, else none (R-051).
+/// The payee name from the export, else from `Known`, else none (R-051, R-058).
 fn payee_name(
-    tx: &Transaction,
+    payee_id: Option<&str>,
     export_payees: &HashMap<&str, &str>,
     known: &Known,
 ) -> Option<String> {
-    let id = tx.payee_id.as_deref()?;
+    let id = payee_id?;
     match export_payees.get(id) {
         Some(name) => Some(name.to_string()),
         None => known.payees.get(id).cloned(),
@@ -147,6 +183,24 @@ fn plain_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, 
         transfer_account_ynab_id: None,
         kind: TxKind::Normal,
         cleared: matches!(tx.cleared.as_str(), "cleared" | "reconciled"),
+    };
+    (record, rounded)
+}
+
+/// The split record of a live subtransaction, and whether its amount was rounded (R-058, D-36,
+/// R-062). `index` is its place among the parts of its parent in the export.
+fn split_record(part: &SubTransaction, payee: Option<String>, index: i32) -> (SplitRecord, bool) {
+    let (amount_cents, rounded) = cents_from_milliunits(part.amount);
+    let record = SplitRecord {
+        ynab_id: part.id.clone(),
+        parent_ynab_id: part.transaction_id.clone(),
+        amount_cents,
+        category_ynab_id: part.category_id.clone(),
+        transfer_account_ynab_id: part.transfer_account_id.clone(),
+        payee,
+        payee_ynab_id: part.payee_id.clone(),
+        note: part.memo.clone(),
+        sort_hint: Some(index),
     };
     (record, rounded)
 }
@@ -209,7 +263,7 @@ fn is_kept_side(tx: &Transaction) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ynab::wire::{Payee, Transaction};
+    use crate::ynab::wire::{Payee, SubTransaction, Transaction};
 
     fn plan(payees: Vec<Payee>, transactions: Vec<Transaction>) -> PlanDetail {
         PlanDetail {
@@ -532,6 +586,86 @@ mod tests {
             assert_eq!(got, cents, "{amounts:?}");
             assert_eq!(out.rounded, rounded, "{amounts:?}");
         }
+    }
+
+    // R-058, R-059, R-062, D-14, D-36, A19, S3-I311 to S3-I322: each live part gives one record,
+    // in export order, with its own values and none of its parent's. The sort hint is the index
+    // among all parts of its parent in the export. A deleted part gives only a split delete.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_maps_each_subtransaction_to_a_split_or_a_split_delete() {
+        // (id, parent, milliunits, memo, payee id, category, transfer account)
+        // then (cents, payee name, sort hint), or none for a deleted part.
+        // Parent t3 is deleted, t9 is not in the export, t4 has no parts.
+        let cases = [
+            (("s8", "t2", -60000, Some("Caf\u{e9} \"\\\n"), Some("p1"), Some("c1"), None), Some((-6000, Some("Shop"), 0))),
+            (("s2", "t1", -40005, None, Some("p2"), None, Some("Y")), Some((-4001, Some("Cafe"), 0))),
+            (("s9", "t2", -12345, None, None, Some("c2"), None), None),
+            (("s7", "t1", 0, Some(""), Some("p3"), Some("c2"), None), Some((0, None, 1))),
+            (("s1", "t2", 15, None, Some("p4"), None, None), Some((2, Some("New name"), 2))),
+            (("s6", "t3", 10, None, None, None, None), Some((1, None, 0))),
+            (("s5", "t3", 25, None, None, None, None), None),
+            (("s4", "t9", -14, Some("m4"), None, None, None), Some((-1, None, 0))),
+        ];
+        let payees = [("p1", "Shop"), ("p4", "New name")].map(|(id, name)| Payee {
+            id: id.to_string(),
+            name: name.to_string(),
+            transfer_account_id: None,
+            deleted: false,
+            hidden: false,
+        });
+        let mut known = Known::default();
+        for (id, name) in [("p2", "Cafe"), ("p4", "Old name")] {
+            known.payees.insert(id.to_string(), name.to_string());
+        }
+        let parents = [("t1", -40005, false), ("t2", -60000, false), ("t3", -12345, true), ("t4", 10, false)]
+            .map(|(id, amount, deleted)| Transaction {
+                memo: Some("parent".to_string()),
+                payee_id: Some("p1".to_string()),
+                category_id: Some("c0".to_string()),
+                deleted,
+                ..tx(id, amount)
+            });
+        let mut parts = vec![];
+        let mut want = vec![];
+        let mut gone = vec![];
+        for ((id, parent, amount, memo, payee_id, category, to), expected) in cases {
+            parts.push(SubTransaction {
+                id: id.to_string(),
+                transaction_id: parent.to_string(),
+                amount,
+                memo: memo.map(str::to_string),
+                payee_id: payee_id.map(str::to_string),
+                category_id: category.map(str::to_string),
+                transfer_account_id: to.map(str::to_string),
+                transfer_transaction_id: to.map(|_| "u".to_string()),
+                deleted: expected.is_none(),
+            });
+            match expected {
+                None => gone.push(id),
+                Some((cents, name, hint)) => want.push(SplitRecord {
+                    ynab_id: id.to_string(),
+                    parent_ynab_id: parent.to_string(),
+                    amount_cents: cents,
+                    category_ynab_id: category.map(str::to_string),
+                    transfer_account_ynab_id: to.map(str::to_string),
+                    payee: name.map(str::to_string),
+                    payee_ynab_id: payee_id.map(str::to_string),
+                    note: memo.map(str::to_string),
+                    sort_hint: Some(hint),
+                }),
+            }
+        }
+        let whole = plan(payees.to_vec(), parents.to_vec());
+        let alone = map_transactions(&whole, &known);
+        assert_eq!((alone.splits, alone.split_deletes, alone.rounded), (vec![], vec![], 1));
+        let out = map_transactions(&PlanDetail { subtransactions: parts, ..whole }, &known);
+        assert_eq!(out.splits, want);
+        assert_eq!(out.split_deletes, gone);
+        // Parts change no transaction record and no transaction delete.
+        assert_eq!((out.upserts, out.deletes), (alone.upserts, alone.deletes));
+        // One rounded parent and three rounded live parts; deleted rows add nothing.
+        assert_eq!(out.rounded, 4);
     }
 
     // D-39, ST-15: the values of transactions.kind.
