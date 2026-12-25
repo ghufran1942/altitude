@@ -1,10 +1,12 @@
-//! Error texts and fields of a non-2xx YNAB response (R-020 to R-024, D-11).
+//! Error texts and fields of a failed YNAB call (R-020 to R-029, D-11).
 
 mod fake_ynab;
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::time::Duration;
 
-use altitude_backend::config::{Secret, YnabConfig};
+use altitude_backend::config::{Config, Secret, YnabConfig};
 use altitude_backend::ynab::client::{YnabClient, YnabError};
 use fake_ynab::FakeYnab;
 
@@ -15,16 +17,26 @@ fn body((id, name, detail): (&str, &str, &str)) -> String {
     serde_json::json!({"error": {"id": id, "name": name, "detail": detail}}).to_string()
 }
 
-async fn check(status: u16, raw: &str, parsed: Parsed<'_>, expected: &str) {
-    let fake = FakeYnab::start(status, raw).await;
-    let cfg = YnabConfig {
-        token: Secret::new("tok-1"),
+fn config(token: &str, base_url: String) -> YnabConfig {
+    YnabConfig {
+        token: Secret::new(token),
         user_email: "me@example.com".to_string(),
         plan_id: None,
         interval_minutes: 30,
-        base_url: fake.url(),
+        base_url,
         timeout: Duration::from_secs(60),
-    };
+    }
+}
+
+/// A local base URL where nothing listens.
+fn closed_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+async fn check(status: u16, raw: &str, parsed: Parsed<'_>, expected: &str) {
+    let fake = FakeYnab::start(status, raw).await;
+    let cfg = config("tok-1", fake.url());
     let client = YnabClient::new(&cfg).unwrap();
     let err = client.get_plan("p1", None).await.unwrap_err();
     assert_eq!(err.to_string(), expected, "status {status}, body {raw}");
@@ -124,5 +136,104 @@ async fn unparsable_body_gives_the_status_and_text_only() {
         (302, "", "request failed"),
     ] {
         check(status, raw, None, &format!("YNAB HTTP {status}: {text}")).await;
+    }
+}
+
+// R-026, R-027: the texts of the two limits; seconds in plain decimal.
+#[test]
+fn size_and_time_limits_have_their_texts() {
+    let large = YnabError::TooLarge.to_string();
+    assert_eq!(large, "YNAB response larger than 128 MiB");
+    for (secs, text) in [
+        (60, "YNAB request timed out after 60 s"),
+        (1, "YNAB request timed out after 1 s"),
+    ] {
+        assert_eq!(YnabError::Timeout { secs }.to_string(), text);
+    }
+}
+
+// R-028, S1-R17: a refused connection gives a text without the URL.
+#[tokio::test]
+async fn refused_connection_says_unreachable_without_url() {
+    let client = YnabClient::new(&config("tok-1", closed_url())).unwrap();
+    let err = client.get_plan("p1", None).await.unwrap_err();
+    assert!(matches!(err, YnabError::Transport(_)), "got {err:?}");
+    let text = err.to_string();
+    assert!(text.starts_with("YNAB unreachable: "), "{text}");
+    for part in ["127.0.0.1", "http://", "/plans"] {
+        assert!(!text.contains(part), "{part} in {text}");
+    }
+}
+
+// R-029, S1-X12, ST-03: no error text and no Debug output holds the token.
+#[tokio::test]
+async fn token_is_in_no_error_text_and_no_debug_output() {
+    const TOKEN: &str = "tok-secret-123";
+    let mut errors = vec![YnabError::Timeout { secs: 60 }, YnabError::TooLarge];
+    for (status, raw) in [
+        (401, ""),
+        (403, r#"{"error":{"id":"403.4","name":"n","detail":"d"}}"#),
+        (404, ""),
+        (429, ""),
+        (500, ""),
+        (503, ""),
+        (200, "not json"),
+    ] {
+        let fake = FakeYnab::start(status, raw).await;
+        let client = YnabClient::new(&config(TOKEN, fake.url())).unwrap();
+        errors.push(client.get_plan("p1", None).await.unwrap_err());
+        let sent = format!("Bearer {TOKEN}");
+        assert_eq!(fake.requests()[0].header("authorization"), Some(&*sent));
+    }
+    let cfg = config(TOKEN, closed_url());
+    let client = YnabClient::new(&cfg).unwrap();
+    errors.push(client.get_plan("p1", None).await.unwrap_err());
+    for err in errors {
+        let text = format!("{err} {err:?}");
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+    let mut app = Config::for_tests();
+    app.ynab = Some(cfg.clone());
+    for text in [
+        format!("{client:?}"),
+        format!("{cfg:?}"),
+        format!("{app:?}"),
+    ] {
+        assert!(text.contains("Secret(***)"), "{text}");
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+}
+
+/// Accepts one request, writes `head` and then stays silent with the connection open.
+fn silent_url(head: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        assert!(socket.read(&mut [0; 1024]).unwrap() > 0);
+        socket.write_all(head.as_bytes()).unwrap();
+        std::thread::park();
+    });
+    url
+}
+
+// R-027, D-10: no answer, or a body that stops, with a 2xx or a non-2xx status.
+#[tokio::test]
+#[ignore = "T3: waits for the request timeout (ST-39)"]
+async fn silent_server_gives_the_timeout_error() {
+    for head in [
+        "",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n",
+        "HTTP/1.1 500 X\r\nContent-Length: 9\r\n\r\n",
+    ] {
+        let mut cfg = config("tok-1", silent_url(head));
+        cfg.timeout = Duration::from_secs(1);
+        let client = YnabClient::new(&cfg).unwrap();
+        let err = client.get_plan("p1", None).await.unwrap_err();
+        assert!(
+            matches!(err, YnabError::Timeout { secs: 1 }),
+            "{head:?}: {err:?}"
+        );
+        assert_eq!(err.to_string(), "YNAB request timed out after 1 s");
     }
 }
