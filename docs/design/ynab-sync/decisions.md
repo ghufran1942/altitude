@@ -168,3 +168,47 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (35 lines
 - A40. R-041 for groups and categories, and R-062 for categories, months and transactions, are already covered by M07, M03 and M09.
 - A41. Unit tests stay inside the product files (`wire.rs`, `model.rs`, `map*.rs`), as the architecture Testing table says. Only fixtures and `backend/tests/` files are locked. The chain review checks that the implementer did not change tester-written test functions.
 - A42. G-06 stays as written: it matches `_currency` and `_formatted` anywhere in `wire.rs`. Test names and comments avoid those substrings.
+
+## Addendum 2026-12-25: second gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (58 lines from the skeleton chain). The chains guardrails and skeleton have landed; no landed step changes.
+
+**Q1.** Older routes (accounts, envelopes, transactions, paycheck) answer a broken database rule with the database's own message, against ST-31. Should they hide it?
+
+**Answer:** Hide it. The client gets `invalid value` only; the full message goes to the server log. New step R06 in a new chain: `backend/src/error.rs`, `backend/tests/error_text.rs`.
+
+**Q2.** A replace sync gives every account a new id, so the saved paycheck division points at accounts that no longer exist. What happens to it?
+
+**Answer:** Clear the division, keep the payee and pay days, and say so in the tick box. New label: `Delete all accounts, envelopes, category groups, transactions and allocations in Altitude, clear the paycheck account split, then import from YNAB`.
+
+**Q3.** After the first sync the panel offers only `Sync now` (R-138), but a changed `YNAB_PLAN_ID` needs a full replace. Should the panel offer it again?
+
+**Answer:** Yes. A `Replace everything` section below `Sync now`, with the same tick box as the first sync. New step F15 in `sync-panel`: `SyncPanel.jsx` and its test.
+
+**Assumptions**
+
+- A43. S09 names only the category groups. New step S24, "Reset paychecks.splits in replace_all", follows S09 in `apply-categories` (`backend/src/ynab/apply.rs`, `backend/tests/ynab_apply.rs`). S09 gets `0004_transaction_splits.sql` in Uses. The tests of S09 and S24 cover all of R-065: groups, split parts, `payee`, `pay_days`, `app_state`, sessions, and user B.
+- A44. `link_set` on an existing key overwrites `altitude_id` and `payee_ynab_id` (landed). R-154 states it.
+- A45. "Index in the delta" (R-069, D-18) is the position in that area's full record list, updates included, so gaps in `sort_order` are allowed. A user with no rows starts at 0. S08 does the same for groups and envelopes.
+- A46. `archived` counters count every applied record with `archived=true`, new or updated. S08 tests this for groups and envelopes. The delta fixture of R05 closes a linked account and expects `accounts.archived` 1. `unknown_types` is copied unchanged from the mapping.
+- A47. A stored report without a counter that a later version added is read with that counter at its default. S04, S08 and S10 put `#[serde(default)]` on their stats structs when they add fields. New requirement row.
+- A48. Y03 replaces the landed `Http { status }` with `Http { status, id, name, detail }` and adds `TooLarge` and `Timeout { secs }` (R-027 needs the number in the text).
+- A49. Y03 adds two files to its Files: `backend/tests/ynab_client.rs` (line 162 matches `Http { status }` without `..`) and `backend/tests/ynab_sync.rs` (the fake 401 body gets a `detail`, and the test checks the exact R-085 text).
+- A50. The fake server keeps `start(status, body)` and gets a second constructor with a list of (path and query, status, body), as D-34 says. A request not in the list gets 404 with an empty body and is recorded. S11 adds it and gets `backend/tests/fake_ynab/mod.rs` in its Files. R05 uses it.
+- A51. "No other copy of the token" (R-014) means not in the path, the query or any other header (landed).
+- A52. Refused runs (`FirstSyncRequired`, `PlanChanged`, `Busy`, `Standby`) store nothing and keep the last outcome. A `Plan` error (R-088) is a failed run and stores its text. R-092 states both. A scheduler tick that hits `PlanChanged` sends no request, stores nothing and logs at `warn`.
+- A53. A run that panics stores status `error` with the text `internal error`; the panic text is not stored. New step S23 in `sync-control`, before S13 (`backend/src/ynab/sync.rs`, `backend/src/routes/sync.rs`). The panic becomes a normal failed run, so it does not end the scheduler loop.
+- A54. A run cut off by a server stop or crash stores no outcome. Its transaction rolls back, and the next scheduled run repeats the work. R-092 and ST-42 state this exception. Shutdown does not wait for a run.
+- A55. Run instants are cut to whole microseconds when they are taken, so the stored times and the logged `duration_ms` agree on Linux. New step S22, first in `sync-control` (`backend/src/ynab/sync.rs`). The tests stay exact.
+- A56. S11 removes `SyncError::NotConfigured`, because nothing returns it after plan selection exists, and gets `backend/src/routes/sync.rs` in its Files. Until then a replace without `YNAB_PLAN_ID` answers 404.
+- A57. The rollback test on the 3rd transaction insert (R-085) stays in S07. S07 gets `backend/src/ynab/sync.rs#run_sync` and `backend/tests/fake_ynab/mod.rs` in Uses.
+- A58. R-092 also names `updated_at`. The single log line per run stays under ST-42.
+- A59. The full database text stays in `ynab_sync_state.last_error` and in the log. `GET` shows `database error`; a failed `POST` answers 500 `internal error`. R-103 and R-107 state this. The copied prefix in `routes/sync.rs` stays, because `sync_api.rs` fails if the two texts differ.
+- A60. Every bad body answers 400: no body, wrong content type, invalid JSON, too large, unknown key. A wrong JSON object gets `body must be {} or {"replace": true or false}`; the other texts are not part of the contract. For a repeated key the last value wins. The architecture stops calling the body optional.
+- A61. A hidden caller gets 404 before the body is read, also with a bad body (landed). R-102 states it.
+- A62. The architecture lists the committed names and types: `SyncReport` (flattened stats), `SyncStatus`, `LastRun` and `BalanceDifference` in `ynab/sync.rs`; `u32` for `rounded_amounts` and `interval_minutes`; all `SyncError` texts; `YnabConfig::from_values`, `YNAB_BASE_URL` in `config.rs`, the 60 s timeout; `Debug` and `Clone` on `YnabConfig` and `Secret`. `LastRun.status` stays a `String`; ST-15 covers only kinds, modes and months.
+- A63. M09 adds the missing refused month values to `model.rs`: non-digit year, non-digit month, wrong first separator.
+- A64. The rare lost sandbox connection (`SSLRequest 0x00`) gets no design change. Reopen it if it fails a check twice in a row.
+- A65. The size of M02, S02 and R02 needs no action, because no landed step changes.
+- A66. No open entry in `conflicts.md` affects this revision. K2 is settled by A10 and D-38.
+- A67. Review fixes made landed steps grow after their first commit: S17 254 to 353 lines, R01 238 to 343, S19 259 to 323, R02 335 to 382. The limit is 400. A step planned near or above 250 lines, tests included, is split in the plan.
