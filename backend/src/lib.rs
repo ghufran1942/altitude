@@ -21,6 +21,7 @@ pub mod error;
 pub mod import;
 pub mod realtime;
 pub mod routes;
+pub mod ynab;
 
 use std::sync::Arc;
 
