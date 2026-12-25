@@ -382,7 +382,7 @@ pub async fn run_every(pool: PgPool, cfg: YnabConfig, period: std::time::Duratio
 
 | Module | Exports |
 | --- | --- |
-| `lib/budget/splits.js` | `expandSplits(transactions)` -> rows, one per part for split rows (part kind `transfer` when the part has `transfer_account_id`); `splitError(amountCents, splits)` -> `null` or the D-15 text |
+| `lib/budget/splits.js` | `expandSplits(transactions)` -> rows, one per part for split rows (part kind `transfer` when the part has `transfer_account_id`); a part row guarantees only the R-126 fields; `splitError(amountCents, splits)` -> the D-15 count text, else the D-15 sum text, else `null`; `splits` is an array, `null` and `undefined` are outside the contract; the D-15 parent texts are not its task (R-122, R-133) |
 | `lib/budget/groups.js` | `groupEnvelopeRows(rows, groups)` -> `[{group: {id, name} \| null, rows}]` (D-29) |
 | `lib/budget/allocations.js` | `indexAllocations(rows)` -> `Map(envelope_id -> amount_cents)`; `barReference({limitCents, allocationCents, baselineCents})` -> `{cents, source: "limit" \| "assigned" \| "avg"} \| null` (D-21) |
 | `lib/budget/budgetStore.js`, `lib/budget/localBudgetStore.js` | new: `listCategoryGroups(userId)`, `createCategoryGroup(userId, group)`, `updateCategoryGroup(id, patch)`, `listAllocations(userId, month)`; changed: `createTransaction` and `updateTransaction` accept `splits`; `listMonth` rows carry `splits` |
