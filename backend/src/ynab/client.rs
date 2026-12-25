@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::config::{Secret, YnabConfig};
-use crate::ynab::wire::{ErrorResponse, PlanExport};
+use crate::ynab::wire::{ErrorResponse, PlanExport, PlanSummary};
 
 /// Query parameter of a delta request (S1-I38, S3-I6).
 const LAST_KNOWLEDGE_PARAM: &str = "last_knowledge_of_server";
@@ -58,6 +58,18 @@ struct PlanExportResponse {
     data: PlanExport,
 }
 
+/// The body of `GET /plans` (S3-I4, S3-I75).
+#[derive(Deserialize)]
+struct PlanListResponse {
+    data: PlanList,
+}
+
+/// `data` of `GET /plans`. S3 requires `plans`, so a body without it is refused (S3-I75).
+#[derive(Deserialize)]
+struct PlanList {
+    plans: Vec<PlanSummary>,
+}
+
 /// Client for one YNAB token. `Debug` prints the token masked (`Secret`).
 #[derive(Debug)]
 pub struct YnabClient {
@@ -93,23 +105,39 @@ impl YnabClient {
         last_knowledge: Option<i64>,
     ) -> Result<PlanExport, YnabError> {
         let url = format!("{}/plans/{}", self.base_url, plan_id);
-        let mut request = self.http.get(url).bearer_auth(self.token.expose());
+        let mut request = self.http.get(url);
         if let Some(knowledge) = last_knowledge {
             request = request.query(&[(LAST_KNOWLEDGE_PARAM, knowledge)]);
         }
-        let timeout_secs = self.timeout.as_secs();
-        let response = request
-            .send()
-            .await
-            .map_err(|e| request_error(e, timeout_secs))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(http_error(response, MAX_BODY_BYTES, timeout_secs).await);
-        }
-        let body = read_limited(response, MAX_BODY_BYTES, timeout_secs).await?;
+        let body = self.send(request).await?;
         let parsed: PlanExportResponse =
             serde_json::from_slice(&body).map_err(|e| YnabError::Parse(e.to_string()))?;
         Ok(parsed.data)
+    }
+
+    /// `GET <base>/plans` without a query. Returns the id and name of each plan, in response
+    /// order (R-030).
+    pub async fn list_plans(&self) -> Result<Vec<PlanSummary>, YnabError> {
+        let url = format!("{}/plans", self.base_url);
+        let body = self.send(self.http.get(url)).await?;
+        let parsed: PlanListResponse =
+            serde_json::from_slice(&body).map_err(|e| YnabError::Parse(e.to_string()))?;
+        Ok(parsed.data.plans)
+    }
+
+    /// Sends `request` once with the token and returns the body of a 2xx response. The size
+    /// and time limits and the error mapping hold for every call (R-020 to R-028).
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, YnabError> {
+        let timeout_secs = self.timeout.as_secs();
+        let response = request
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(|e| request_error(e, timeout_secs))?;
+        if !response.status().is_success() {
+            return Err(http_error(response, MAX_BODY_BYTES, timeout_secs).await);
+        }
+        read_limited(response, MAX_BODY_BYTES, timeout_secs).await
     }
 }
 
