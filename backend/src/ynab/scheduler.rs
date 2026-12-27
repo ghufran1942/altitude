@@ -1,6 +1,9 @@
 //! The scheduled sync: one tick runs one delta sync or names the reason to skip it (D-22).
 
+use std::time::Duration;
+
 use sqlx::PgPool;
+use tokio::time::{interval, MissedTickBehavior};
 
 use crate::config::YnabConfig;
 use crate::ynab::model::SyncMode;
@@ -40,5 +43,21 @@ pub async fn tick(pool: &PgPool, cfg: &YnabConfig) -> Tick {
             Tick::Ran(Err(err))
         }
         Ok(report) => Tick::Ran(Ok(report)),
+    }
+}
+
+/// Runs `tick` first one `period` after the call and then once per `period` (R-097). It never
+/// returns. `period` must not be zero: the interval setting `0` means that no loop starts (D-22).
+/// When a tick takes longer than `period`, one overdue tick follows at once and the one after it
+/// waits a full `period`, so missed ticks do not add up and spend the YNAB request limit.
+pub async fn run_every(pool: PgPool, cfg: YnabConfig, period: Duration) {
+    let mut ticks = interval(period);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // The first tick of an interval completes at once: take it here, so that no sync runs at start.
+    ticks.tick().await;
+    loop {
+        ticks.tick().await;
+        // `tick` has logged a failure; the next tick tries again (D-22).
+        tick(&pool, &cfg).await;
     }
 }
