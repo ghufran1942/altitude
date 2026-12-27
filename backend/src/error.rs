@@ -41,7 +41,8 @@ impl From<sqlx::Error> for ApiError {
                 Some("23503") => return ApiError::BadRequest("unknown reference".into()),
                 Some("23514") | Some("23502") | Some("22P02") | Some("22007") | Some("22008")
                 | Some("22003") => {
-                    return ApiError::BadRequest(format!("invalid value: {}", db.message()))
+                    tracing::warn!(error = db.message(), "invalid value");
+                    return ApiError::BadRequest("invalid value".into());
                 }
                 Some("25006") => return ApiError::ReadOnly,
                 _ => {}
