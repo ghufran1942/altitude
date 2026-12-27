@@ -4,7 +4,10 @@
 //! TEST_DATABASE_URL (application role, CREATEDB) and TEST_SUPERUSER_URL.
 #![allow(dead_code)]
 
+use std::future::Future;
+use std::io::ErrorKind;
 use std::str::FromStr;
+use std::time::Duration;
 
 use altitude_backend::{realtime, AppState, Config};
 use reqwest::{Method, StatusCode};
@@ -23,23 +26,73 @@ pub fn superuser_url() -> String {
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:55432/postgres".into())
 }
 
+/// Calls of `connect` in `retry_lost`: the first one and 5 more (D-69).
+const CONNECT_TRIES: u32 = 6;
+const RETRY_PAUSE: Duration = Duration::from_millis(100);
+
+/// True when the server or the port forwarding closed the connection (D-69).
+/// sqlx 0.8.6 reads a closed connection as the answer 0x00 to its SSLRequest
+/// and adds its source location to the text, so only the start is compared.
+fn is_lost(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Protocol(text) => {
+            text.starts_with("unexpected response from SSLRequest: 0x00")
+        }
+        sqlx::Error::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+        ),
+        _ => false,
+    }
+}
+
+/// Calls `connect` until it gives a value or an error that is not a lost
+/// connection, at most 6 times (D-69). Pass only a connect, never a statement.
+/// `place` names the caller in the printed line: `connect`, `pool` or `drop_db`.
+pub async fn retry_lost<T, F, Fut>(place: &str, mut connect: F) -> Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, sqlx::Error>>,
+{
+    let mut attempt = 1;
+    loop {
+        let error = match connect().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if !is_lost(&error) {
+            return Err(error);
+        }
+        eprintln!("lost database connection: {place}, try {attempt}: {error}");
+        if attempt == CONNECT_TRIES {
+            return Err(error);
+        }
+        attempt += 1;
+        tokio::time::sleep(RETRY_PAUSE).await;
+    }
+}
+
 /// A new empty database. Returns its pool and a guard that drops it.
 pub async fn new_database(url: &str) -> (PgPool, DbGuard) {
     let admin = PgConnectOptions::from_str(url).expect("database url");
     let name = format!("t_{}", Uuid::new_v4().simple());
-    let mut conn = admin
-        .connect()
+    let mut conn = retry_lost("connect", || admin.connect())
         .await
         .expect("connect to test postgres: run sandbox/run.sh");
     sqlx::query(&format!("create database {name}"))
         .execute(&mut conn)
         .await
         .unwrap();
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect_with(admin.clone().database(&name))
-        .await
-        .unwrap();
+    let pool = retry_lost("pool", || {
+        PgPoolOptions::new()
+            .max_connections(10)
+            .connect_with(admin.clone().database(&name))
+    })
+    .await
+    .unwrap();
     (pool, DbGuard { admin, name })
 }
 
@@ -51,7 +104,9 @@ pub struct DbGuard {
 impl DbGuard {
     pub async fn drop_db(self, pool: PgPool) {
         pool.close().await;
-        let mut conn = self.admin.connect().await.unwrap();
+        let mut conn = retry_lost("drop_db", || self.admin.connect())
+            .await
+            .unwrap();
         // Not `with (force)`: it fails when an autovacuum worker is in the database,
         // which the application role may not end. `pool.close()` can leave a session
         // open, so end those of this role; the plain drop stops the workers itself.
