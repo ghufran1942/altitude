@@ -6,6 +6,9 @@ use crate::ynab::wire::{PlanDetail, SubTransaction, Transaction};
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 
+/// The payee name of a starting balance transaction (D-26, S2-X8, S1-X24).
+const STARTING_BALANCE_PAYEE: &str = "Starting Balance";
+
 /// The kind of a transaction row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxKind {
@@ -81,7 +84,8 @@ pub struct TransactionChanges {
 /// record (R-053). Each subtransaction gives a split record (R-058) or a split delete (R-059).
 /// A deleted transaction or subtransaction gives only a delete; its amount is not converted, so
 /// it adds nothing to `rounded` (R-062). The same holds for a live transaction that is the other
-/// side of a split part: the part carries the transfer (R-057, D-13).
+/// side of a split part: the part carries the transfer (R-057, D-13). A Starting Balance
+/// transaction that is not a transfer gives kind `starting` (R-060).
 pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges {
     let payees = plan
         .payees
@@ -122,6 +126,9 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
             let payee = payee_name(tx.payee_id.as_deref(), &export_payees, known);
             match &tx.transfer_account_id {
                 Some(to) => transfer_record(tx, to, payee, &export_transactions),
+                None if payee.as_deref() == Some(STARTING_BALANCE_PAYEE) => {
+                    Some(starting_record(tx, payee))
+                }
                 None => Some(plain_record(tx, payee)),
             }
         })
@@ -212,6 +219,17 @@ fn plain_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, 
         cleared: matches!(tx.cleared.as_str(), "cleared" | "reconciled"),
     };
     (record, rounded)
+}
+
+/// The record of a Starting Balance transaction: kind `starting` and no category (R-060, D-26).
+fn starting_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, bool) {
+    let (record, rounded) = plain_record(tx, payee);
+    let starting = TransactionRecord {
+        category_ynab_id: None,
+        kind: TxKind::Starting,
+        ..record
+    };
+    (starting, rounded)
 }
 
 /// The split record of a live subtransaction, and whether its amount was rounded (R-058, D-36,
@@ -753,6 +771,102 @@ mod tests {
             assert_eq!(out.splits.iter().map(|s| s.ynab_id.as_str()).collect::<Vec<_>>(), live);
             assert_eq!(out.split_deletes, gone);
         }
+    }
+
+    // R-060, A14, D-26, S2-X8, S1-X24: the exact payee name gives kind starting with no
+    // category, on any sign, and changes no other field. R-051: the export name wins over
+    // Known. R-062: the amount still counts when rounded.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_maps_the_starting_balance_payee_to_kind_starting() {
+        // (payee id, name in the export, name in Known, milliunits) then (cents, is starting)
+        type Name = Option<&'static str>;
+        let cases: [(Name, Name, Name, i64, i64, bool); 11] = [
+            (Some("p1"), Some("Starting Balance"), None, 125000, 12500, true),
+            (Some("p2"), None, Some("Starting Balance"), -12345, -1235, true),
+            (Some("p3"), Some("Starting Balance"), Some("Shop"), 0, 0, true),
+            (Some("p4"), Some("Shop"), Some("Starting Balance"), 10, 1, false),
+            (Some("p5"), Some("Starting Balance 2"), None, 10, 1, false),
+            (Some("p6"), Some("starting balance"), None, 10, 1, false),
+            (Some("p7"), Some("Starting Balance "), None, 10, 1, false),
+            (Some("p8"), Some(" Starting Balance"), None, 10, 1, false),
+            (Some("p9"), Some(""), None, 10, 1, false),
+            (Some("p10"), None, None, 10, 1, false),
+            (None, None, None, 10, 1, false),
+        ];
+        for (payee_id, exported, earlier, amount, cents, starting) in cases {
+            let payees = payee_id.zip(exported).map(|(id, name)| Payee {
+                id: id.to_string(),
+                name: name.to_string(),
+                transfer_account_id: None,
+                deleted: false,
+                hidden: false,
+            });
+            let mut known = Known::default();
+            known.payees.extend(payee_id.zip(earlier).map(|(id, name)| (id.to_string(), name.to_string())));
+            let input = Transaction {
+                memo: Some("m".to_string()),
+                payee_id: payee_id.map(str::to_string),
+                category_id: Some("c0".to_string()),
+                ..tx("t", amount)
+            };
+            let want = TransactionRecord {
+                ynab_id: "t".to_string(),
+                other_ynab_id: None,
+                account_ynab_id: "x".to_string(),
+                date: input.date,
+                amount_cents: cents,
+                payee: exported.or(earlier).map(str::to_string),
+                payee_ynab_id: payee_id.map(str::to_string),
+                note: Some("m".to_string()),
+                category_ynab_id: (!starting).then(|| "c0".to_string()),
+                transfer_account_ynab_id: None,
+                kind: if starting { TxKind::Starting } else { TxKind::Normal },
+                cleared: true,
+            };
+            let out = map_transactions(&plan(payees.into_iter().collect(), vec![input]), &known);
+            assert_eq!(out.upserts, vec![want], "{payee_id:?}");
+            assert_eq!(out.deletes, Vec::<String>::new(), "{payee_id:?}");
+            assert_eq!(out.rounded, u32::from(amount % 10 != 0), "{payee_id:?}");
+        }
+    }
+
+    // R-060, R-059, R-058, D-58: a deleted starting transaction gives only a delete. A split
+    // part stays a split record under a starting parent (R-193 skips it later), and the payee
+    // of a part does not set the kind of its parent.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_keeps_deletes_and_parts_of_starting_transactions() {
+        let mut known = Known::default();
+        known.payees.insert("p1".to_string(), "Starting Balance".to_string());
+        let input = |id, payee: Option<&str>, deleted| Transaction {
+            payee_id: payee.map(str::to_string),
+            category_id: Some("c0".to_string()),
+            deleted,
+            ..tx(id, -12345)
+        };
+        let part = |id: &str, parent: &str, payee: Option<&str>| SubTransaction {
+            id: id.to_string(),
+            transaction_id: parent.to_string(),
+            amount: -10,
+            memo: None,
+            payee_id: payee.map(str::to_string),
+            category_id: Some("c1".to_string()),
+            transfer_account_id: None,
+            transfer_transaction_id: None,
+            deleted: false,
+        };
+        let whole = PlanDetail {
+            subtransactions: vec![part("s1", "t1", None), part("s2", "t2", Some("p1"))],
+            ..plan(vec![], vec![input("t0", Some("p1"), true), input("t1", Some("p1"), false), input("t2", None, false)])
+        };
+        let out = map_transactions(&whole, &known);
+        assert_eq!(out.deletes, ["t0"]);
+        let records: Vec<_> = out.upserts.iter().map(|r| (r.ynab_id.as_str(), r.kind, r.category_ynab_id.as_deref())).collect();
+        assert_eq!(records, [("t1", TxKind::Starting, None), ("t2", TxKind::Normal, Some("c0"))]);
+        let parts: Vec<_> = out.splits.iter().map(|s| (s.parent_ynab_id.as_str(), s.category_ynab_id.as_deref())).collect();
+        assert_eq!(parts, [("t1", Some("c1")), ("t2", Some("c1"))]);
+        assert_eq!(out.rounded, 2);
     }
 
     // D-39, ST-15: the values of transactions.kind.
