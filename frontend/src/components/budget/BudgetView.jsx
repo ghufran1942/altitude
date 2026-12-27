@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Modal } from "../Modal.jsx";
 import { money, moneySigned } from "../../lib/budget/money.js";
 import {
@@ -10,9 +10,11 @@ import { barReference, indexAllocations } from "../../lib/budget/allocations.js"
 import { expandSplits } from "../../lib/budget/splits.js";
 import * as cloudStore from "../../lib/budget/budgetStore.js";
 import * as localStore from "../../lib/budget/localBudgetStore.js";
+import { getSyncStatus } from "../../lib/budget/syncStore.js";
 import { TransactionForm, AccountManager, EnvelopeManager, smallBtn } from "./BudgetForms.jsx";
 import { CsvImport } from "./CsvImport.jsx";
 import { PaycheckManager } from "./PaycheckForm.jsx";
+import { SyncPanel } from "./SyncPanel.jsx";
 import { candidateDates, hashesFor, duePayDates, paycheckRows } from "../../lib/budget/paycheck.js";
 import { todayKey } from "../../lib/dates.js";
 
@@ -27,12 +29,13 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [acctTotals, setAcctTotals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [modal, setModal] = useState(null);          // add | edit | accounts | envelopes | import
+  const [modal, setModal] = useState(null);          // add | edit | accounts | envelopes | paycheck | import | sync
   const [editing, setEditing] = useState(null);
   const [filterEnvelope, setFilterEnvelope] = useState("");
   const [paycheck, setPaycheck] = useState(null);
   const [duePay, setDuePay] = useState([]);
   const [openings, setOpenings] = useState(new Map());
+  const [syncOffered, setSyncOffered] = useState(false);
 
   /* Signed out there are no cloud tables to talk to, so fall back to the
      localStorage store. Identical API, so nothing below this line knows or
@@ -105,6 +108,28 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
       return null;
     }
   }, [loadStatic, loadMonth, month, onToast]);
+
+  /* The sync runs on the server, so local mode never asks for it. */
+  useEffect(() => {
+    setSyncOffered(false);
+    if (!userId) return undefined;
+    let alive = true;
+    getSyncStatus().then(
+      (status) => { if (alive) setSyncOffered(status !== null); },
+      (e) => { if (alive) onToast?.(e.message || "Could not read the sync status."); },
+    );
+    return () => { alive = false; };
+  }, [userId]);
+
+  /* SyncPanel keeps the callback of the render in which the run started. The
+     ref gives it the current one, which reloads the month on show now. */
+  const reloadAfterSync = useRef(null);
+  useEffect(() => {
+    reloadAfterSync.current = () => {
+      setFilterEnvelope("");
+      refresh();
+    };
+  }, [refresh]);
 
   /* ---------- derived ---------- */
 
@@ -358,6 +383,15 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     );
   }
 
+  /* The key keeps the panel mounted when the first sync replaces the setup
+     screen with the budget. */
+  const syncModal = modal === "sync" && (
+    <Modal key="sync" C={C} title="YNAB sync" onClose={() => setModal(null)}>
+      <SyncPanel C={C} font={font} onToast={(text) => onToast?.(text)}
+        onSynced={() => reloadAfterSync.current()} />
+    </Modal>
+  );
+
   if (!accounts.length) {
     return (
       <section style={panel}>
@@ -376,7 +410,13 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
               Load sample data
             </button>
           )}
+          {syncOffered && (
+            <button onClick={() => setModal("sync")} style={{ ...btn, fontSize: 13, padding: "8px 16px" }}>
+              Sync with YNAB
+            </button>
+          )}
         </div>
+        {syncModal}
       </section>
     );
   }
@@ -409,6 +449,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         <button style={btn} onClick={() => setModal("envelopes")}>Envelopes</button>
         <button style={btn} onClick={() => setModal("accounts")}>Accounts</button>
         <button style={btn} onClick={() => setModal("import")}>Import CSV</button>
+        {syncOffered && <button style={btn} onClick={() => setModal("sync")}>Sync</button>}
         <button style={{ ...btn, background: C.accent, color: C.accentInk, borderColor: C.accent }}
           onClick={() => { setEditing(null); setModal("add"); }}>Add</button>
       </div>
@@ -673,6 +714,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
             onClose={() => { setModal(null); refresh(); }} />
         </Modal>
       )}
+
+      {syncModal}
     </section>
   );
 }

@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import indexHtml from "../../../index.html?raw";
+import viteConfig from "../../../vite.config.js?raw";
 import * as store from "../../lib/budget/budgetStore.js";
+import { getSyncStatus, runSync } from "../../lib/budget/syncStore.js";
 import { themeFor } from "../../theme/tokens.js";
 import { BudgetView } from "./BudgetView.jsx";
 
@@ -19,6 +22,8 @@ vi.mock("../../lib/budget/budgetStore.js", () => ({
   updateTransaction: vi.fn(),
 }));
 
+vi.mock("../../lib/budget/syncStore.js", () => ({ getSyncStatus: vi.fn(), runSync: vi.fn() }));
+
 const group = (id, name, sort_order, more) =>
   ({ id, name, sort_order, archived: false, created_at: "2026-01-01T00:00:00Z", ...more });
 const envelope = (id, name, more) =>
@@ -29,8 +34,8 @@ const spend = (id, envelope_id, cents) => ({
 });
 
 /** The view of a signed-in user, with one account and the given month. An Error as `groups` or `allocations` fails that read; a function gets the month. */
-function renderView({ groups = [], envelopes = [], transactions = [], allocations = [], totals = [] }) {
-  store.listAccounts.mockResolvedValue([{ id: "a1", name: "Checking", kind: "checking", archived: false }]);
+function renderView({ groups = [], envelopes = [], transactions = [], allocations = [], totals = [], userId = "u1", accounts }) {
+  store.listAccounts.mockResolvedValue(accounts ?? [{ id: "a1", name: "Checking", kind: "checking", archived: false }]);
   store.listEnvelopes.mockResolvedValue(envelopes);
   if (groups instanceof Error) store.listCategoryGroups.mockRejectedValue(groups);
   else store.listCategoryGroups.mockResolvedValue(groups);
@@ -40,7 +45,7 @@ function renderView({ groups = [], envelopes = [], transactions = [], allocation
   else store.listAllocations.mockResolvedValue(allocations);
   store.monthlyTotals.mockResolvedValue(totals);
   const onToast = vi.fn();
-  render(<BudgetView C={themeFor(false)} font="sans-serif" display="sans-serif" userId="u1" onToast={onToast} />);
+  render(<BudgetView C={themeFor(false)} font="sans-serif" display="sans-serif" userId={userId} onToast={onToast} />);
   return onToast;
 }
 
@@ -49,6 +54,7 @@ beforeEach(() => {
   for (const read of [store.monthlyTotals, store.accountTotals, store.listStarting]) read.mockResolvedValue([]);
   store.getPaycheck.mockResolvedValue(null);
   store.existingHashes.mockResolvedValue(new Set());
+  getSyncStatus.mockResolvedValue(null);
 });
 
 const headings = async () => (await screen.findAllByRole("heading")).map((h) => h.textContent);
@@ -359,5 +365,158 @@ describe("BudgetView: split rows in the month view", () => {
 
     await waitFor(() => expect(onToast).toHaveBeenCalled());
     expect(onToast.mock.calls.map(([text]) => text)).toEqual(expected);
+  });
+});
+
+const synced = { plan_id: "p1", plan_name: "Home", first_sync_done: true, interval_minutes: 30, last_run: null };
+const unsynced = { ...synced, plan_id: null, plan_name: null, first_sync_done: false };
+/** A sync control of the view: the header button, or the offer on the setup screen. */
+const syncButton = () => screen.queryByRole("button", { name: /sync/i });
+const click = (name) => fireEvent.click(screen.getByRole("button", { name }));
+const setupScreen = () => screen.findByRole("button", { name: "Set up my budget" });
+
+describe("BudgetView: YNAB sync", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+    localStorage.clear();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  // R-139, D-23: the header button opens the sync panel.
+  it("shows the Sync button in cloud mode with a status, and it opens the panel", async () => {
+    getSyncStatus.mockResolvedValue(synced);
+    renderView({});
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sync" }));
+    expect(await screen.findByRole("button", { name: "Sync now" })).toBeInTheDocument();
+  });
+
+  // R-139: the setup screen has no header, so it has its own offer.
+  it("offers the sync on the setup screen in cloud mode with a status", async () => {
+    getSyncStatus.mockResolvedValue(unsynced);
+    renderView({ accounts: [] });
+
+    await setupScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /sync/i }));
+    expect(await screen.findByRole("button", { name: "Replace and sync" })).toBeInTheDocument();
+  });
+
+  // R-139, D-23, Defaults "Error text": no status, no control; a failed read is a toast.
+  const noStatus = [
+    ["null", () => getSyncStatus.mockResolvedValue(null), []],
+    ["a failed read", () => getSyncStatus.mockRejectedValue(new Error("status: boom")), [["status: boom"]]],
+  ];
+  it.each(noStatus.flatMap((row) => [["budget", ...row], ["setup screen", ...row]]))(
+    "shows no sync control on the %s when the status is %s", async (screenName, _case, arrange, toasts) => {
+      arrange();
+      const onToast = renderView(screenName === "setup screen" ? { accounts: [] } : {});
+
+      if (screenName === "setup screen") await setupScreen();
+      else await screen.findByText("By envelope");
+      await waitFor(() => expect(getSyncStatus).toHaveBeenCalled());
+      await act(async () => {});
+      expect(syncButton()).not.toBeInTheDocument();
+      expect(onToast.mock.calls).toEqual(toasts);
+    });
+
+  // R-139: local mode neither shows a control nor reads the status.
+  it("shows no sync control and reads no status in local mode", async () => {
+    getSyncStatus.mockResolvedValue(synced);
+    renderView({ userId: null });
+
+    fireEvent.click(await setupScreen());
+    await screen.findByText("By envelope");
+    expect(syncButton()).not.toBeInTheDocument();
+    expect(getSyncStatus).not.toHaveBeenCalled();
+  });
+
+  /* A budget with one December row, filtered to its envelope, and the panel open
+     with a run that stays pending until the test ends it. */
+  async function startFilteredRun() {
+    let resolve, reject;
+    runSync.mockReturnValue(new Promise((res, rej) => { resolve = res; reject = rej; }));
+    getSyncStatus.mockResolvedValue(synced);
+    const onToast = renderView({
+      envelopes: [envelope("e1", "Groceries")],
+      transactions: [spend("t1", "e1", 100), spend("t2", null, 200)],
+    });
+    fireEvent.click(await rowOf("Groceries"));
+    expect(screen.getByText("Filtered · 1")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Sync" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sync now" }));
+    expect(runSync).toHaveBeenCalledWith({ replace: false });
+    const reads = [store.listAccounts, store.listEnvelopes, store.monthlyTotals,
+      store.accountTotals, store.getPaycheck, store.listMonth];
+    const counts = () => reads.map((read) => read.mock.calls.length);
+    return { onToast, resolve, reject, counts, before: counts() };
+  }
+
+  // R-175, D-50: all budget reads run again and the filter is cleared.
+  it("reloads the budget and clears the envelope filter after a run", async () => {
+    const { resolve, counts, before } = await startFilteredRun();
+    store.listMonth.mockResolvedValue([spend("t3", "e1", 300), spend("t4", null, 400)]);
+
+    await act(async () => resolve({}));
+    expect(await screen.findByText("payee t4")).toBeInTheDocument();
+    expect(screen.getByText("payee t3")).toBeInTheDocument();
+    expect(screen.getByText("Transactions · 2")).toBeInTheDocument();
+    expect(counts().map((count, i) => count > before[i])).toEqual(before.map(() => true));
+  });
+
+  // R-175: only a successful run reloads.
+  it("keeps the filter and loads nothing after a failed run", async () => {
+    const { onToast, reject, counts, before } = await startFilteredRun();
+
+    await act(async () => reject(new Error("YNAB request failed")));
+    expect(onToast.mock.calls).toEqual([["YNAB request failed"]]);
+    expect(screen.getByText("Filtered · 1")).toBeInTheDocument();
+    expect(counts()).toEqual(before);
+  });
+
+  // R-175: the month on show when the run ends, not when it started.
+  it("loads the month on show when the panel was closed and the month changed during the run", async () => {
+    const { resolve } = await startFilteredRun();
+    click("Close");
+    click("Previous month");
+    await screen.findByText("November 2026");
+    await screen.findByText(/^(Transactions|Filtered) · /);
+    store.listMonth.mockImplementation(async (_u, month) =>
+      [spend(month === "2026-11" ? "november" : "december", null, 100)]);
+    const calls = store.listMonth.mock.calls.length;
+
+    await act(async () => resolve({}));
+    expect(await screen.findByText("payee november")).toBeInTheDocument();
+    expect(store.listMonth.mock.calls.length).toBeGreaterThan(calls);
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-11"]);
+    expect(screen.queryByText("payee december")).not.toBeInTheDocument();
+  });
+
+  // R-175, D-6: the first sync from the setup screen brings the accounts.
+  it("shows the budget when a run from the setup screen brings an account", async () => {
+    getSyncStatus.mockResolvedValue(unsynced);
+    renderView({ accounts: [] });
+    runSync.mockImplementation(async () => {
+      store.listAccounts.mockResolvedValue([{ id: "a1", name: "Imported", kind: "checking", archived: false }]);
+      return {};
+    });
+
+    await setupScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /sync/i }));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    click("Replace and sync");
+    expect(await screen.findByText("By envelope")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Set up my budget" })).not.toBeInTheDocument();
+  });
+});
+
+// R-147, S1-X22, S1-X17.
+describe("application name", () => {
+  it.each([
+    ["page title", indexHtml.match(/<title>(.*)<\/title>/)?.[1]],
+    ["manifest name", viteConfig.match(/manifest:\s*{\s*name:\s*"([^"]*)"/)?.[1]],
+  ])("does not name YNAB in the %s", (_place, name) => {
+    expect(name).toContain("Altitude");
+    expect(name).not.toMatch(/ynab|you need a budget/i);
   });
 });
