@@ -492,3 +492,231 @@ async fn create_refuses_parts_with_the_first_text_that_applies() {
     assert_eq!(counts(&app).await, (2, 102));
     app.cleanup().await;
 }
+
+/// Parts of `amounts`, as a request body sends them.
+fn parts_of(amounts: &[i64]) -> Value {
+    amounts.iter().map(|a| json!({"amount_cents": a})).collect()
+}
+
+/// The row with the id of `row`, as `GET` shows it now.
+async fn stored(app: &TestApp, t: &str, row: &Value) -> Value {
+    let rows = list(app, t, "month=2026-03").await;
+    rows.into_iter().find(|r| r["id"] == row["id"]).unwrap()
+}
+
+/// `PATCH` the transaction `row` with `body`.
+async fn update(app: &TestApp, t: &str, row: &Value, body: &Value) -> (StatusCode, Value) {
+    let path = format!("{TX}/{}", row["id"].as_str().unwrap());
+    app.patch(&path, t, body.clone()).await
+}
+
+// R-123, R-210 (D-15, D-65, A112): an array replaces all parts, with new ids and
+// positions from 0 in input order; `id` and `sort_order` of the body are
+// ignored. An absent `splits` keeps the parts.
+#[tokio::test]
+async fn update_replaces_the_parts_and_keeps_them_when_splits_is_absent() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let body = split_body(&account, parts_of(&[-6000, -4000]));
+    let row = create(&app, &t, TX, body).await;
+    let mut ids = take_ids(&row).1;
+
+    // The parts of the answer in reverse order, with their ids and positions.
+    let reversed = json!([row["splits"][1], row["splits"][0]]);
+    for (splits, amounts) in [
+        (reversed, vec![-4000, -6000]),
+        (parts_of(&[-5000, -3000, -2000]), vec![-5000, -3000, -2000]),
+        (parts_of(&[-100; 100]), vec![-100; 100]),
+    ] {
+        let (status, got) = update(&app, &t, &row, &json!({"splits": splits})).await;
+        assert_eq!(status, StatusCode::OK, "{got}");
+        let (parts, new_ids) = take_ids(&got);
+        let expected: Vec<Value> = (0..).zip(&amounts).map(|(i, a)| shown(i, *a)).collect();
+        assert_eq!(parts, json!(expected), "{got}");
+        assert!(new_ids.iter().all(|id| !ids.contains(id)), "{got}");
+        ids = new_ids;
+        assert_eq!(stored(&app, &t, &row).await, got);
+        assert_eq!(counts(&app).await, (1, amounts.len() as i64));
+
+        let (status, kept) = update(&app, &t, &row, &json!({"note": "x"})).await;
+        assert_eq!(status, StatusCode::OK, "{kept}");
+        assert_eq!(
+            (&kept["note"], &kept["splits"]),
+            (&json!("x"), &got["splits"])
+        );
+    }
+    app.cleanup().await;
+}
+
+// R-123 (D-15, A87): `[]` and `null` remove the parts, and the row is then not
+// split, so it can take an envelope or become a transfer in the same update.
+#[tokio::test]
+async fn update_with_empty_or_null_splits_removes_the_parts() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let savings = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let food = id_of(&app, &t, "/api/envelopes", "Food").await;
+
+    for patch in [
+        json!({"splits": []}),
+        json!({"splits": null}),
+        json!({"splits": [], "envelope_id": food}),
+        json!({"splits": null, "transfer_account_id": savings, "kind": "transfer"}),
+    ] {
+        let body = split_body(&account, parts_of(&[-6000, -4000]));
+        let mut expected = create(&app, &t, TX, body).await;
+        for (field, value) in patch.as_object().unwrap() {
+            expected[field] = value.clone();
+        }
+        expected["splits"] = json!([]);
+
+        let (status, got) = update(&app, &t, &expected, &patch).await;
+        assert_eq!((status, &got), (StatusCode::OK, &expected), "{patch}");
+        assert_eq!(stored(&app, &t, &expected).await, expected, "{patch}");
+        assert_eq!(counts(&app).await.1, 0, "{patch}");
+    }
+    app.cleanup().await;
+}
+
+// R-122, R-124, R-210 (D-14, D-15, A85, ST-24): an update with parts is checked
+// against the row after the update, with the first text that applies. A refused
+// update changes neither the row nor its parts.
+#[tokio::test]
+async fn update_refuses_bad_parts_and_changes_nothing() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let other = user(&app, "b@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let their_envelope = id_of(&app, &other, "/api/envelopes", "Theirs").await;
+    let their_account = id_of(&app, &other, "/api/accounts", "Theirs").await;
+
+    let base = split_body(&account, Value::Null);
+    let with = |fields: Value| {
+        let mut body = base.clone();
+        let fields = fields.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        body
+    };
+    let split_row = json!({"splits": parts_of(&[-7000, -3000])});
+    let split = create(&app, &t, TX, with(split_row)).await;
+    let enveloped = create(&app, &t, TX, with(json!({"envelope_id": e1}))).await;
+    let transfer = json!({"kind": "transfer", "transfer_account_id": y});
+    let transfer = create(&app, &t, TX, with(transfer)).await;
+    let starting = create(&app, &t, TX, with(json!({"kind": "starting"}))).await;
+
+    let good = parts_of(&[-6000, -4000]);
+    let second = |part: Value| json!([{"amount_cents": -6000}, part]);
+    let bad_envelope = second(json!({"amount_cents": -4000, "envelope_id": their_envelope}));
+    let bad_account = second(json!({"amount_cents": -4000,
+                                    "transfer_account_id": their_account}));
+    let cases = [
+        (
+            &split,
+            json!({"splits": parts_of(&[-1]), "envelope_id": e1, "kind": "transfer"}),
+            "a split needs 2 to 100 parts",
+        ),
+        (
+            &split,
+            json!({"splits": parts_of(&[[-100; 99].as_slice(), &[-50, -50]].concat())}),
+            "a split needs 2 to 100 parts",
+        ),
+        (
+            &split,
+            json!({"splits": parts_of(&[-6000, -3999])}),
+            "split amounts must add up to amount_cents",
+        ),
+        (
+            &split,
+            json!({"splits": good, "amount_cents": -9000, "envelope_id": e1}),
+            "split amounts must add up to amount_cents",
+        ),
+        (
+            &enveloped,
+            json!({"splits": good}),
+            "a split transaction cannot have an envelope",
+        ),
+        (
+            &transfer,
+            json!({"splits": good}),
+            "a split transaction cannot be a transfer",
+        ),
+        (
+            &transfer,
+            json!({"splits": good, "transfer_account_id": null}),
+            "a split transaction must be kind normal",
+        ),
+        (
+            &starting,
+            json!({"splits": good}),
+            "a split transaction must be kind normal",
+        ),
+        (&split, json!({"splits": bad_envelope}), "unknown reference"),
+        (
+            &enveloped,
+            json!({"splits": bad_account, "envelope_id": null}),
+            "unknown reference",
+        ),
+    ];
+    for (row, mut patch, text) in cases {
+        patch["note"] = json!("changed");
+        let before = (stored(&app, &t, row).await, counts(&app).await);
+        let (status, answer) = update(&app, &t, row, &patch).await;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, json!({"error": text})),
+            "{patch}"
+        );
+        let after = (stored(&app, &t, row).await, counts(&app).await);
+        assert_eq!(after, before, "{patch}");
+    }
+
+    // A body that cannot be read, and the row of another user.
+    let before = (stored(&app, &t, &split).await, counts(&app).await);
+    let unreadable = json!({"splits": second(json!({"note": "n"})), "note": "changed"});
+    let (status, answer) = update(&app, &t, &split, &unreadable).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let (status, answer) = update(&app, &other, &split, &json!({"splits": good})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    let after = (stored(&app, &t, &split).await, counts(&app).await);
+    assert_eq!(after, before);
+    app.cleanup().await;
+}
+
+// R-122 (D-15, A87): the values after the update count, not the stored ones, so
+// an update can clear what forbids a split, or set the amount, with the parts.
+#[tokio::test]
+async fn update_accepts_parts_that_fit_the_row_after_the_update() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+
+    for (field, value, mut patch) in [
+        ("envelope_id", e1, json!({"envelope_id": null})),
+        (
+            "transfer_account_id",
+            y,
+            json!({"transfer_account_id": null}),
+        ),
+        ("kind", json!("starting"), json!({"kind": "normal"})),
+        ("amount_cents", json!(-1), json!({"amount_cents": -10000})),
+    ] {
+        let mut body = split_body(&account, Value::Null);
+        body[field] = value;
+        let row = create(&app, &t, TX, body).await;
+        patch["splits"] = parts_of(&[-6000, -4000]);
+
+        let (status, got) = update(&app, &t, &row, &patch).await;
+        assert_eq!(status, StatusCode::OK, "{patch}: {got}");
+        assert_eq!(got[field], patch[field], "{got}");
+        assert_eq!(take_ids(&got).0, json!([shown(0, -6000), shown(1, -4000)]));
+        assert_eq!(stored(&app, &t, &row).await, got);
+    }
+    assert_eq!(counts(&app).await, (4, 8));
+    app.cleanup().await;
+}

@@ -437,6 +437,9 @@ pub struct TransactionPatch {
     pub cleared: Option<bool>,
     #[serde(default, deserialize_with = "nullable")]
     pub import_hash: Option<Option<String>>,
+    /// Absent: the parts stay. Null or empty: the parts are removed.
+    #[serde(default, deserialize_with = "nullable")]
+    pub splits: Option<Option<Vec<NewSplitPart>>>,
 }
 
 /// Exactly one filter:
@@ -576,6 +579,38 @@ fn check_splits(
     Err(ApiError::BadRequest(text.into()))
 }
 
+/// Store the parts of a transaction in input order, with new ids and positions
+/// from 0.
+async fn insert_splits(
+    db: &mut sqlx::PgConnection,
+    user: Uuid,
+    transaction: Uuid,
+    parts: Vec<NewSplitPart>,
+) -> ApiResult<Vec<SplitPart>> {
+    let mut stored = Vec::with_capacity(parts.len());
+    for (sort_order, part) in (0i32..).zip(parts) {
+        let row = sqlx::query_as(
+            "insert into transaction_splits
+               (user_id, transaction_id, amount_cents, envelope_id,
+                transfer_account_id, payee, note, sort_order)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)
+             returning *",
+        )
+        .bind(user)
+        .bind(transaction)
+        .bind(part.amount_cents)
+        .bind(part.envelope_id)
+        .bind(part.transfer_account_id)
+        .bind(part.payee)
+        .bind(part.note)
+        .bind(sort_order)
+        .fetch_one(&mut *db)
+        .await?;
+        stored.push(row);
+    }
+    Ok(stored)
+}
+
 /// Create a transaction and its split parts, all or nothing. Absent, null or
 /// empty `splits`: the transaction is not split.
 pub async fn create_transaction(
@@ -598,36 +633,47 @@ pub async fn create_transaction(
     let mut row = bind_new(sqlx::query_as(&sql), u.id, t)
         .fetch_one(&mut *tx)
         .await?;
-    for (sort_order, part) in (0i32..).zip(parts) {
-        let stored = sqlx::query_as(
-            "insert into transaction_splits
-               (user_id, transaction_id, amount_cents, envelope_id,
-                transfer_account_id, payee, note, sort_order)
-             values ($1, $2, $3, $4, $5, $6, $7, $8)
-             returning *",
-        )
-        .bind(u.id)
-        .bind(row.id)
-        .bind(part.amount_cents)
-        .bind(part.envelope_id)
-        .bind(part.transfer_account_id)
-        .bind(part.payee)
-        .bind(part.note)
-        .bind(sort_order)
-        .fetch_one(&mut *tx)
-        .await?;
-        row.splits.push(stored);
-    }
+    row.splits = insert_splits(&mut tx, u.id, row.id, parts).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+/// Update a transaction and replace or remove its split parts, all or nothing.
+/// New parts must fit the values that the row has after the update.
 pub async fn update_transaction(
     State(s): State<AppState>,
     u: AuthUser,
     Path(id): Path<Uuid>,
     Json(p): Json<TransactionPatch>,
 ) -> ApiResult<Json<Transaction>> {
+    let mut tx = s.pool.begin().await?;
+    // The lock makes a second update of the row wait, so its statements see the
+    // parts that the first update wrote.
+    let (amount_cents, envelope_id, transfer_account_id, kind): (
+        i64,
+        Option<Uuid>,
+        Option<Uuid>,
+        String,
+    ) = sqlx::query_as(
+        "select amount_cents, envelope_id, transfer_account_id, kind from transactions
+         where user_id = $1 and id = $2
+         for update",
+    )
+    .bind(u.id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let new_parts = p.splits.map(Option::unwrap_or_default);
+    if let Some(parts) = new_parts.as_ref().filter(|parts| !parts.is_empty()) {
+        check_splits(
+            parts,
+            p.amount_cents.unwrap_or(amount_cents),
+            p.envelope_id.unwrap_or(envelope_id),
+            p.transfer_account_id.unwrap_or(transfer_account_id),
+            p.kind.as_deref().unwrap_or(&kind),
+        )?;
+    }
     let sql = format!(
         "update transactions set
            account_id = coalesce($3, account_id),
@@ -643,7 +689,7 @@ pub async fn update_transaction(
          where user_id = $1 and id = $2
          returning {TRANSACTION_COLUMNS}"
     );
-    let row = sqlx::query_as(&sql)
+    let mut row: Transaction = sqlx::query_as(&sql)
         .bind(u.id)
         .bind(id)
         .bind(p.account_id)
@@ -661,9 +707,17 @@ pub async fn update_transaction(
         .bind(p.cleared)
         .bind(p.import_hash.is_some())
         .bind(p.import_hash.flatten())
-        .fetch_optional(&s.pool)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+        .fetch_one(&mut *tx)
+        .await?;
+    if let Some(parts) = new_parts {
+        sqlx::query("delete from transaction_splits where user_id = $1 and transaction_id = $2")
+            .bind(u.id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        row.splits = insert_splits(&mut tx, u.id, id, parts).await?;
+    }
+    tx.commit().await?;
     Ok(Json(row))
 }
 
