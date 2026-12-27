@@ -4,7 +4,7 @@ use crate::ynab::model::Known;
 use crate::ynab::money::cents_from_milliunits;
 use crate::ynab::wire::{PlanDetail, SubTransaction, Transaction};
 use chrono::NaiveDate;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The kind of a transaction row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,13 +72,16 @@ pub struct TransactionChanges {
     pub split_deletes: Vec<String>,
     pub payees: Vec<PayeeRecord>,
     pub payee_deletes: Vec<String>,
+    /// Live transactions that are the other side of a split part (R-057).
+    pub transfer_counterparts: u32,
     pub rounded: u32,
 }
 
 /// Maps the plan's payees (R-052, D-32) and transactions (R-051, R-059). A transfer pair gives one
 /// record (R-053). Each subtransaction gives a split record (R-058) or a split delete (R-059).
 /// A deleted transaction or subtransaction gives only a delete; its amount is not converted, so
-/// it adds nothing to `rounded` (R-062).
+/// it adds nothing to `rounded` (R-062). The same holds for a live transaction that is the other
+/// side of a split part: the part carries the transfer (R-057, D-13).
 pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges {
     let payees = plan
         .payees
@@ -105,10 +108,16 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
         .iter()
         .map(|tx| (tx.id.as_str(), tx))
         .collect();
+    let export_part_ids: HashSet<&str> = plan
+        .subtransactions
+        .iter()
+        .map(|part| part.id.as_str())
+        .collect();
+    let is_counterpart = |tx: &Transaction| is_part_counterpart(tx, &export_part_ids, known);
     let mapped: Vec<(TransactionRecord, bool)> = plan
         .transactions
         .iter()
-        .filter(|tx| !tx.deleted)
+        .filter(|tx| !tx.deleted && !is_counterpart(tx))
         .filter_map(|tx| {
             let payee = payee_name(tx.payee_id.as_deref(), &export_payees, known);
             match &tx.transfer_account_id {
@@ -122,9 +131,14 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
     let deletes = plan
         .transactions
         .iter()
-        .filter(|tx| tx.deleted)
+        .filter(|tx| tx.deleted || is_counterpart(tx))
         .map(|tx| tx.id.clone())
         .collect();
+    let transfer_counterparts = plan
+        .transactions
+        .iter()
+        .map(|tx| u32::from(is_counterpart(tx)))
+        .sum();
     let mut splits = Vec::new();
     let mut split_deletes = Vec::new();
     // Parent id -> number of its parts seen so far, deleted ones included (R-058).
@@ -149,7 +163,20 @@ pub fn map_transactions(plan: &PlanDetail, known: &Known) -> TransactionChanges 
         split_deletes,
         payees,
         payee_deletes,
+        transfer_counterparts,
         rounded,
+    }
+}
+
+/// Whether `tx` is a live transfer whose other side is a subtransaction, in the export (deleted
+/// or not) or known from an earlier sync (R-057, S3-D42).
+fn is_part_counterpart(tx: &Transaction, export_part_ids: &HashSet<&str>, known: &Known) -> bool {
+    if tx.deleted || tx.transfer_account_id.is_none() {
+        return false;
+    }
+    match &tx.transfer_transaction_id {
+        Some(id) => export_part_ids.contains(id.as_str()) || known.subtransaction_ids.contains(id),
+        None => false,
     }
 }
 
@@ -666,6 +693,66 @@ mod tests {
         assert_eq!((out.upserts, out.deletes), (alone.upserts, alone.deletes));
         // One rounded parent and three rounded live parts; deleted rows add nothing.
         assert_eq!(out.rounded, 4);
+    }
+
+    // R-057, D-13, S2-X18, S3-D42, A97, A108: a live transaction whose counterpart is a
+    // subtransaction gives no record, only a delete of its own id in export order, on either sign.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_turns_counterparts_of_split_parts_into_deletes() {
+        // (id, milliunits, has a transfer account, counterpart id, deleted)
+        type Tx = (&'static str, i64, bool, &'static str, bool);
+        const U: Tx = ("u", 50005, true, "s1", false);
+        const LIVE: &[(&str, bool)] = &[("s1", false)];
+        // (transactions, (part id, deleted) in the export, known part ids) then
+        // (records as (key, kind, cents), deletes, transfer_counterparts, rounded)
+        type Case = (&'static [Tx], &'static [(&'static str, bool)], &'static [&'static str],
+            &'static [(&'static str, TxKind, i64)], &'static [&'static str], u32, u32);
+        let cases: [Case; 10] = [
+            (&[U], LIVE, &[], &[], &["u"], 1, 0),
+            (&[U], &[], &["s1"], &[], &["u"], 1, 0),
+            (&[U], LIVE, &["s1"], &[], &["u"], 1, 0),
+            (&[U], &[("s1", true)], &[], &[], &["u"], 1, 0),
+            (&[("u", -50005, true, "s1", false)], LIVE, &[], &[], &["u"], 1, 0),
+            (&[("u", 0, true, "z1", false)], &[], &["z1"], &[], &["u"], 1, 0),
+            (&[("u", 50005, true, "s1", true)], LIVE, &["s1"], &[], &["u"], 0, 0),
+            (&[("u", 50005, false, "s1", false)], LIVE, &["s1"], &[("u", TxKind::Normal, 5001)], &[], 0, 1),
+            (&[("u", 50005, true, "b", false)], LIVE, &["s1"], &[("b", TxKind::Transfer, -5001)], &[], 0, 1),
+            (&[("t0", 10, false, "", true), U, ("v", -10, true, "s2", false), ("t9", 10, false, "", true)],
+                LIVE, &["s2"], &[], &["t0", "u", "v", "t9"], 2, 0),
+        ];
+        for (txs, parts, known_ids, records, deletes, counterparts, rounded) in cases {
+            let input = txs.iter().map(|&(id, amount, transfer, other, deleted)| Transaction {
+                transfer_account_id: transfer.then(|| "X".to_string()),
+                transfer_transaction_id: Some(other.to_string()),
+                deleted,
+                ..tx(id, amount)
+            });
+            let subtransactions = parts.iter().map(|&(id, deleted)| SubTransaction {
+                id: id.to_string(),
+                transaction_id: "p1".to_string(),
+                amount: -50000,
+                memo: None,
+                payee_id: None,
+                category_id: None,
+                transfer_account_id: Some("Y".to_string()),
+                transfer_transaction_id: Some("u".to_string()),
+                deleted,
+            });
+            let whole = PlanDetail { subtransactions: subtransactions.collect(), ..plan(vec![], input.collect()) };
+            let mut known = Known::default();
+            known.subtransaction_ids.extend(known_ids.iter().map(|id| id.to_string()));
+            let out = map_transactions(&whole, &known);
+            let got: Vec<_> = out.upserts.iter().map(|r| (r.ynab_id.as_str(), r.kind, r.amount_cents)).collect();
+            assert_eq!(got, records, "{txs:?} {parts:?} {known_ids:?}");
+            assert_eq!(out.deletes, deletes, "{txs:?} {parts:?} {known_ids:?}");
+            assert_eq!((out.transfer_counterparts, out.rounded), (counterparts, rounded), "{txs:?} {parts:?} {known_ids:?}");
+            // The part itself stays a split record or a split delete.
+            let live: Vec<&str> = parts.iter().filter(|p| !p.1).map(|p| p.0).collect();
+            let gone: Vec<&str> = parts.iter().filter(|p| p.1).map(|p| p.0).collect();
+            assert_eq!(out.splits.iter().map(|s| s.ynab_id.as_str()).collect::<Vec<_>>(), live);
+            assert_eq!(out.split_deletes, gone);
+        }
     }
 
     // D-39, ST-15: the values of transactions.kind.
