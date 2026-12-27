@@ -720,3 +720,148 @@ async fn update_accepts_parts_that_fit_the_row_after_the_update() {
     assert_eq!(counts(&app).await, (4, 8));
     app.cleanup().await;
 }
+
+const COUNT: &str = "a split needs 2 to 100 parts";
+const SUM: &str = "split amounts must add up to amount_cents";
+
+/// `PATCH` `row` with `body`: 400 with `text`, the row and all parts unchanged.
+async fn refused(app: &TestApp, t: &str, row: &Value, body: Value, text: &str) {
+    let before = (stored(app, t, row).await, counts(app).await);
+    let (status, answer) = update(app, t, row, &body).await;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, json!({"error": text})),
+        "{body}"
+    );
+    let after = (stored(app, t, row).await, counts(app).await);
+    assert_eq!(after, before, "{body}");
+}
+
+/// `PATCH` `row` with `body`: 200, only the fields of `body` differ, the parts
+/// stay. Returns the new row.
+async fn accepted(app: &TestApp, t: &str, row: &Value, body: Value) -> Value {
+    let mut expected = stored(app, t, row).await;
+    for (field, value) in body.as_object().unwrap() {
+        // `null` keeps the value of a field that cannot be null.
+        if !(value.is_null() && (field == "amount_cents" || field == "kind")) {
+            expected[field] = value.clone();
+        }
+    }
+    let (status, got) = update(app, t, row, &body).await;
+    assert_eq!((status, &got), (StatusCode::OK, &expected), "{body}");
+    assert_eq!(stored(app, t, row).await, expected, "{body}");
+    got
+}
+
+// R-196 (D-15, A86): on a row that keeps its parts, an update of the amount,
+// envelope, transfer account or kind is checked on the resulting row, with the
+// first text that applies. The same bodies pass on a row without parts.
+#[tokio::test]
+async fn update_of_a_split_row_that_keeps_its_parts_is_checked() {
+    const ENVELOPE: &str = "a split transaction cannot have an envelope";
+    const TRANSFER: &str = "a split transaction cannot be a transfer";
+    const KIND: &str = "a split transaction must be kind normal";
+
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let body = split_body(&account, parts_of(&[-6000, -4000]));
+    let split = create(&app, &t, TX, body).await;
+
+    for (patch, text) in [
+        (json!({"amount_cents": -1}), SUM),
+        (json!({"envelope_id": e1}), ENVELOPE),
+        (json!({"transfer_account_id": y}), TRANSFER),
+        (json!({"kind": "transfer"}), KIND),
+        (json!({"kind": "starting"}), KIND),
+        (
+            json!({"amount_cents": -1, "envelope_id": e1, "kind": "transfer"}),
+            SUM,
+        ),
+        (
+            json!({"envelope_id": e1, "transfer_account_id": y, "kind": "transfer"}),
+            ENVELOPE,
+        ),
+        (
+            json!({"transfer_account_id": y, "kind": "transfer"}),
+            TRANSFER,
+        ),
+    ] {
+        let plain = split_body(&account, Value::Null);
+        let plain = create(&app, &t, TX, plain).await;
+        accepted(&app, &t, &plain, patch.clone()).await;
+        refused(&app, &t, &split, patch, text).await;
+    }
+
+    let fits = json!({"amount_cents": -10000, "envelope_id": null,
+                      "transfer_account_id": null, "kind": "normal"});
+    accepted(&app, &t, &split, fits).await;
+    app.cleanup().await;
+}
+
+// R-197 (D-15, A90, A111, E6): after an account is deleted in SQL the other
+// parts stay. An unchecked update passes; a checked one gets the count text for
+// 1 part left and the sum text for 2 parts with another sum.
+#[tokio::test]
+async fn a_split_row_that_lost_a_part_refuses_only_checked_updates() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let other = id_of(&app, &t, "/api/accounts", "Other").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let e2 = id_of(&app, &t, "/api/envelopes", "Fuel").await;
+    let transfer = json!({"amount_cents": -3000, "transfer_account_id": y});
+
+    let two = json!([{"amount_cents": -7000, "envelope_id": e1}, transfer]);
+    let one_left = create(&app, &t, TX, split_body(&account, two)).await;
+    let three = json!([{"amount_cents": -5000, "envelope_id": e1},
+                       {"amount_cents": -2000, "envelope_id": e2}, transfer]);
+    let two_left = create(&app, &t, TX, split_body(&account, three)).await;
+    sqlx::query("delete from accounts where id = $1::uuid")
+        .bind(y.as_str().unwrap())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(counts(&app).await, (2, 3));
+
+    // None of the four checked fields; `null` does not set an amount or a kind.
+    for patch in [
+        json!({"note": "x"}),
+        json!({"account_id": other, "date": "2026-03-06", "payee": "p", "cleared": true}),
+        json!({"amount_cents": null, "kind": null}),
+    ] {
+        accepted(&app, &t, &one_left, patch.clone()).await;
+        accepted(&app, &t, &two_left, patch).await;
+    }
+    // Each row needs its own hash.
+    accepted(&app, &t, &one_left, json!({"import_hash": "h1"})).await;
+    accepted(&app, &t, &two_left, json!({"import_hash": "h2"})).await;
+
+    for patch in [
+        json!({"amount_cents": -10000}),
+        json!({"amount_cents": -7000}),
+        json!({"envelope_id": null}),
+        json!({"envelope_id": e1}),
+        json!({"transfer_account_id": null}),
+        json!({"kind": "normal"}),
+    ] {
+        refused(&app, &t, &one_left, patch, COUNT).await;
+    }
+    for patch in [
+        json!({"amount_cents": -10000}),
+        json!({"envelope_id": e1}),
+        json!({"transfer_account_id": null}),
+        json!({"kind": "transfer"}),
+    ] {
+        refused(&app, &t, &two_left, patch, SUM).await;
+    }
+    accepted(&app, &t, &two_left, json!({"amount_cents": -7000})).await;
+
+    let (status, got) = update(&app, &t, &one_left, &json!({"splits": []})).await;
+    assert_eq!((status, &got["splits"]), (StatusCode::OK, &json!([])));
+    assert_eq!(counts(&app).await, (2, 2));
+    app.cleanup().await;
+}

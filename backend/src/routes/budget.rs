@@ -553,16 +553,16 @@ fn bind_new<'q, S>(
 }
 
 /// Refuse parts that do not fit their transaction, with the first text that
-/// applies.
+/// applies. `parts` holds the amount of each part.
 fn check_splits(
-    parts: &[NewSplitPart],
+    parts: &[i64],
     amount_cents: i64,
     envelope_id: Option<Uuid>,
     transfer_account_id: Option<Uuid>,
     kind: &str,
 ) -> ApiResult<()> {
     // i128: the sum of the largest i64 amounts does not overflow.
-    let sum: i128 = parts.iter().map(|p| i128::from(p.amount_cents)).sum();
+    let sum: i128 = parts.iter().copied().map(i128::from).sum();
     let text = if !(SPLIT_MIN_PARTS..=SPLIT_MAX_PARTS).contains(&parts.len()) {
         "a split needs 2 to 100 parts"
     } else if sum != i128::from(amount_cents) {
@@ -621,8 +621,9 @@ pub async fn create_transaction(
     let sql = format!("{INSERT_TRANSACTION} returning {TRANSACTION_COLUMNS}");
     let parts = t.splits.take().unwrap_or_default();
     if !parts.is_empty() {
+        let amounts: Vec<i64> = parts.iter().map(|part| part.amount_cents).collect();
         check_splits(
-            &parts,
+            &amounts,
             t.amount_cents,
             t.envelope_id,
             t.transfer_account_id,
@@ -639,7 +640,9 @@ pub async fn create_transaction(
 }
 
 /// Update a transaction and replace or remove its split parts, all or nothing.
-/// New parts must fit the values that the row has after the update.
+/// New parts must fit the values that the row has after the update. Parts that
+/// stay must fit them only when the update sets the amount, envelope, transfer
+/// account or kind: a row that lost a part still accepts, for example, a note.
 pub async fn update_transaction(
     State(s): State<AppState>,
     u: AuthUser,
@@ -665,9 +668,28 @@ pub async fn update_transaction(
     .await?
     .ok_or(ApiError::NotFound)?;
     let new_parts = p.splits.map(Option::unwrap_or_default);
-    if let Some(parts) = new_parts.as_ref().filter(|parts| !parts.is_empty()) {
+    let sets_checked_field = p.amount_cents.is_some()
+        || p.envelope_id.is_some()
+        || p.transfer_account_id.is_some()
+        || p.kind.is_some();
+    // Empty: there are no parts to check.
+    let amounts: Vec<i64> = match &new_parts {
+        Some(parts) => parts.iter().map(|part| part.amount_cents).collect(),
+        None if sets_checked_field => {
+            sqlx::query_scalar(
+                "select amount_cents from transaction_splits
+                 where user_id = $1 and transaction_id = $2",
+            )
+            .bind(u.id)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        None => Vec::new(),
+    };
+    if !amounts.is_empty() {
         check_splits(
-            parts,
+            &amounts,
             p.amount_cents.unwrap_or(amount_cents),
             p.envelope_id.unwrap_or(envelope_id),
             p.transfer_account_id.unwrap_or(transfer_account_id),
