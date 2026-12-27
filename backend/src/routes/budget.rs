@@ -12,6 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Months, NaiveDate, Utc};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -349,7 +350,7 @@ pub async fn update_envelope(
 /* ---------------- transactions ---------------- */
 
 /// One part of a split transaction.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, sqlx::FromRow)]
 pub struct SplitPart {
     pub id: Uuid,
     pub amount_cents: i64,
@@ -389,8 +390,21 @@ const TRANSACTION_COLUMNS: &str = "transactions.*,
         where p.user_id = transactions.user_id and p.transaction_id = transactions.id),
        '[]') as splits";
 
+/// A part in a request body. The server sets the id and the position, so
+/// `id` and `sort_order` in the body are ignored.
 #[derive(Deserialize)]
-pub struct NewTransaction {
+pub struct NewSplitPart {
+    pub amount_cents: i64,
+    pub envelope_id: Option<Uuid>,
+    pub transfer_account_id: Option<Uuid>,
+    pub payee: Option<String>,
+    pub note: Option<String>,
+}
+
+/// `S` is the type of `splits`: the parts on create, `IgnoredAny` on import,
+/// where a value of any type is accepted and not used.
+#[derive(Deserialize)]
+pub struct NewTransaction<S> {
     pub account_id: Uuid,
     pub date: NaiveDate,
     pub amount_cents: i64,
@@ -401,6 +415,7 @@ pub struct NewTransaction {
     pub kind: Option<String>,
     pub cleared: Option<bool>,
     pub import_hash: Option<String>,
+    pub splits: Option<S>,
 }
 
 #[derive(Deserialize)]
@@ -514,10 +529,10 @@ const INSERT_TRANSACTION: &str = "insert into transactions
         transfer_account_id, kind, cleared, import_hash)
      values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, 'normal'), coalesce($10, false), $11)";
 
-fn bind_new<'q>(
+fn bind_new<'q, S>(
     q: sqlx::query::QueryAs<'q, sqlx::Postgres, Transaction, sqlx::postgres::PgArguments>,
     user: Uuid,
-    t: NewTransaction,
+    t: NewTransaction<S>,
 ) -> sqlx::query::QueryAs<'q, sqlx::Postgres, Transaction, sqlx::postgres::PgArguments> {
     q.bind(user)
         .bind(t.account_id)
@@ -532,15 +547,40 @@ fn bind_new<'q>(
         .bind(t.import_hash)
 }
 
+/// Create a transaction and its split parts, all or nothing. Absent, null or
+/// empty `splits`: the transaction is not split.
 pub async fn create_transaction(
     State(s): State<AppState>,
     u: AuthUser,
-    Json(t): Json<NewTransaction>,
+    Json(mut t): Json<NewTransaction<Vec<NewSplitPart>>>,
 ) -> ApiResult<(StatusCode, Json<Transaction>)> {
     let sql = format!("{INSERT_TRANSACTION} returning {TRANSACTION_COLUMNS}");
-    let row = bind_new(sqlx::query_as(&sql), u.id, t)
-        .fetch_one(&s.pool)
+    let parts = t.splits.take().unwrap_or_default();
+    let mut tx = s.pool.begin().await?;
+    let mut row = bind_new(sqlx::query_as(&sql), u.id, t)
+        .fetch_one(&mut *tx)
         .await?;
+    for (sort_order, part) in (0i32..).zip(parts) {
+        let stored = sqlx::query_as(
+            "insert into transaction_splits
+               (user_id, transaction_id, amount_cents, envelope_id,
+                transfer_account_id, payee, note, sort_order)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)
+             returning *",
+        )
+        .bind(u.id)
+        .bind(row.id)
+        .bind(part.amount_cents)
+        .bind(part.envelope_id)
+        .bind(part.transfer_account_id)
+        .bind(part.payee)
+        .bind(part.note)
+        .bind(sort_order)
+        .fetch_one(&mut *tx)
+        .await?;
+        row.splits.push(stored);
+    }
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -608,7 +648,7 @@ pub async fn delete_transaction(
 
 #[derive(Deserialize)]
 pub struct ImportRequest {
-    pub rows: Vec<NewTransaction>,
+    pub rows: Vec<NewTransaction<IgnoredAny>>,
 }
 
 /// Insert many rows in one database transaction. A row whose import_hash

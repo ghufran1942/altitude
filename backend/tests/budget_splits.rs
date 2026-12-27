@@ -197,3 +197,224 @@ async fn month_order_stays_and_parts_are_ordered_by_sort_order_then_id() {
     }
     app.cleanup().await;
 }
+
+/// Create a row at `path` and return its id.
+async fn id_of(app: &TestApp, t: &str, path: &str, name: &str) -> Value {
+    create(app, t, path, json!({"name": name})).await["id"].clone()
+}
+
+/// A transaction of -10000 on `account` with `splits`.
+fn split_body(account: &Value, splits: Value) -> Value {
+    json!({"account_id": account, "date": "2026-03-05", "amount_cents": -10000,
+           "splits": splits})
+}
+
+/// The number of transaction rows and of part rows in the database.
+async fn counts(app: &TestApp) -> (i64, i64) {
+    sqlx::query_as(
+        "select (select count(*) from transactions),
+                (select count(*) from transaction_splits)",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap()
+}
+
+/// The parts of `row` without their ids, and the ids, each a distinct uuid.
+fn take_ids(row: &Value) -> (Value, Vec<uuid::Uuid>) {
+    let mut parts = row["splits"].clone();
+    let mut ids: Vec<uuid::Uuid> = Vec::new();
+    for p in parts.as_array_mut().unwrap() {
+        let id = p.as_object_mut().unwrap().remove("id").unwrap();
+        let id = id.as_str().unwrap().parse().unwrap();
+        assert!(!ids.contains(&id), "{row}");
+        ids.push(id);
+    }
+    (parts, ids)
+}
+
+/// A part as the API shows it, without the id.
+fn shown(sort_order: i32, amount_cents: i64) -> Value {
+    let mut p = part(0, sort_order, amount_cents);
+    p.as_object_mut().unwrap().remove("id");
+    p
+}
+
+// R-121 (D-15): the answer is 201 with the row and its parts, and the totals
+// count the parts under their envelopes.
+#[tokio::test]
+async fn create_with_parts_stores_the_row_and_its_parts() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let e2 = id_of(&app, &t, "/api/envelopes", "Fuel").await;
+    let splits = json!([{"amount_cents": -6000, "envelope_id": e1},
+                        {"amount_cents": -4000, "envelope_id": e2}]);
+
+    let row = create(&app, &t, TX, split_body(&account, splits)).await;
+    assert_eq!(
+        (&row["amount_cents"], &row["envelope_id"]),
+        (&json!(-10000), &Value::Null)
+    );
+    let mut expected = [shown(0, -6000), shown(1, -4000)];
+    expected[0]["envelope_id"] = e1.clone();
+    expected[1]["envelope_id"] = e2.clone();
+    assert_eq!(take_ids(&row).0, json!(expected), "{row}");
+    assert_eq!(list(&app, &t, "month=2026-03").await, [row]);
+
+    let (status, totals) = app.get("/api/budget/monthly-totals", &t).await;
+    assert_eq!(status, StatusCode::OK, "{totals}");
+    let mut totals = totals.as_array().unwrap().clone();
+    totals.sort_by_key(|x| x["total_cents"].as_i64());
+    assert_eq!(
+        json!(totals),
+        json!([{"envelope_id": e1, "month": "2026-03", "total_cents": -6000},
+               {"envelope_id": e2, "month": "2026-03", "total_cents": -4000}])
+    );
+    app.cleanup().await;
+}
+
+// R-210 (D-65, A112): each part gets a new id and its position from 0; `id`
+// and `sort_order` of the body are ignored; absent fields are null.
+#[tokio::test]
+async fn create_numbers_the_parts_and_ignores_their_id_and_sort_order() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let sent: uuid::Uuid = "00000000-0000-0000-0000-000000000077".parse().unwrap();
+    let splits = json!([{"id": sent, "sort_order": 9, "amount_cents": -6000},
+                        {"sort_order": 1, "amount_cents": -4000}]);
+
+    let row = create(&app, &t, TX, split_body(&account, splits)).await;
+    let (parts, ids) = take_ids(&row);
+    assert_eq!(parts, json!([shown(0, -6000), shown(1, -4000)]), "{row}");
+    assert!(!ids.contains(&sent), "{row}");
+    assert_eq!(list(&app, &t, "month=2026-03").await, [row]);
+    app.cleanup().await;
+}
+
+// R-150 (A15, ST-27), R-121: payees and notes of the row and of its parts come
+// back unchanged, and so does every other field of a part.
+#[tokio::test]
+async fn create_returns_texts_and_part_fields_unchanged() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let savings = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let food = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let payee = r#"Café "Ü" \ 💳"#;
+    let start = format!("line 1\nline 2 {payee}");
+    let note = format!("{start}{}", "é".repeat(10_000 - start.chars().count()));
+    assert_eq!(note.chars().count(), 10_000);
+
+    let mut first = shown(0, -6000);
+    first["envelope_id"] = food;
+    let mut second = shown(1, -4000);
+    second["transfer_account_id"] = savings;
+    for p in [&mut first, &mut second] {
+        p["payee"] = json!(payee);
+        p["note"] = json!(note);
+    }
+    let parts = json!([first, second]);
+    let mut body = split_body(&account, parts.clone());
+    body["payee"] = json!(payee);
+    body["note"] = json!(note);
+
+    let row = create(&app, &t, TX, body).await;
+    assert_eq!((&row["payee"], &row["note"]), (&json!(payee), &json!(note)));
+    assert_eq!(take_ids(&row).0, parts);
+    assert_eq!(list(&app, &t, "month=2026-03").await, [row]);
+    app.cleanup().await;
+}
+
+// R-124 (D-14, ST-24), R-121: a bad second part refuses the whole request, so
+// neither the row nor the good first part stays. A part without an amount is a
+// body that cannot be read (Defaults: the status of axum).
+#[tokio::test]
+async fn a_refused_part_writes_nothing() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let other = user(&app, "b@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let envelope = id_of(&app, &other, "/api/envelopes", "Theirs").await;
+    let their_account = id_of(&app, &other, "/api/accounts", "Theirs").await;
+    let unknown = Some(json!({"error": "unknown reference"}));
+
+    for (second, status, error) in [
+        (
+            json!({"amount_cents": -4000, "envelope_id": envelope}),
+            StatusCode::BAD_REQUEST,
+            unknown.clone(),
+        ),
+        (
+            json!({"amount_cents": -4000, "transfer_account_id": their_account}),
+            StatusCode::BAD_REQUEST,
+            unknown,
+        ),
+        (json!({"note": "n"}), StatusCode::UNPROCESSABLE_ENTITY, None),
+    ] {
+        let splits = json!([{"amount_cents": -6000}, second]);
+        let (got, answer) = app.post(TX, &t, split_body(&account, splits)).await;
+        assert_eq!(got, status, "{second}: {answer}");
+        if let Some(error) = error {
+            assert_eq!(answer, error, "{second}");
+        }
+        assert_eq!(counts(&app).await, (0, 0), "{second}");
+    }
+    app.cleanup().await;
+}
+
+// R-195 (D-15, A87): `[]` and `null` mean not split, also for a transfer.
+#[tokio::test]
+async fn empty_or_null_splits_create_a_row_that_is_not_split() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let savings = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let food = id_of(&app, &t, "/api/envelopes", "Food").await;
+
+    for splits in [json!([]), Value::Null] {
+        let mut plain = split_body(&account, splits.clone());
+        plain["envelope_id"] = food.clone();
+        let row = create(&app, &t, TX, plain).await;
+        assert_eq!(
+            (&row["splits"], &row["envelope_id"]),
+            (&json!([]), &food),
+            "{splits}"
+        );
+
+        let mut transfer = split_body(&account, splits.clone());
+        transfer["kind"] = json!("transfer");
+        transfer["transfer_account_id"] = savings.clone();
+        let row = create(&app, &t, TX, transfer).await;
+        assert_eq!(
+            (&row["splits"], &row["transfer_account_id"]),
+            (&json!([]), &savings),
+            "{splits}"
+        );
+    }
+    assert_eq!(counts(&app).await, (4, 0));
+    app.cleanup().await;
+}
+
+// R-125 (D-15, A124): an import row ignores `splits` of any type.
+#[tokio::test]
+async fn import_ignores_splits() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let valid = json!([{"amount_cents": -6000}, {"amount_cents": -4000}]);
+    let rows: Vec<Value> = [valid, json!("x"), Value::Null]
+        .into_iter()
+        .map(|splits| split_body(&account, splits))
+        .collect();
+
+    let (status, answer) = app
+        .post("/api/transactions/import", &t, json!({"rows": rows}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({"inserted": 3, "skipped": 0}));
+    assert_eq!(counts(&app).await, (3, 0));
+    app.cleanup().await;
+}
