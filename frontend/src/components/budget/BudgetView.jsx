@@ -7,6 +7,7 @@ import {
 } from "../../lib/budget/budget.js";
 import { groupEnvelopeRows } from "../../lib/budget/groups.js";
 import { barReference, indexAllocations } from "../../lib/budget/allocations.js";
+import { expandSplits } from "../../lib/budget/splits.js";
 import * as cloudStore from "../../lib/budget/budgetStore.js";
 import * as localStore from "../../lib/budget/localBudgetStore.js";
 import { TransactionForm, AccountManager, EnvelopeManager, smallBtn } from "./BudgetForms.jsx";
@@ -113,8 +114,11 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     return m;
   }, [accounts, acctTotals]);
 
-  const summary = useMemo(() => monthSummary(transactions), [transactions]);
-  const envRows = useMemo(() => envelopeSpending(envelopes, transactions), [envelopes, transactions]);
+  /* Amounts count the parts of a split transaction; the count is of transactions. */
+  const partRows = useMemo(() => expandSplits(transactions), [transactions]);
+  const summary = useMemo(
+    () => ({ ...monthSummary(partRows), count: transactions.length }), [partRows, transactions]);
+  const envRows = useMemo(() => envelopeSpending(envelopes, partRows), [envelopes, partRows]);
   const envSections = useMemo(() => groupEnvelopeRows(envRows, groups), [envRows, groups]);
   const allocated = useMemo(
     () => indexAllocations(allocationsByMonth[month] ?? []), [allocationsByMonth, month]);
@@ -147,7 +151,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
 
   const visible = useMemo(() => (
     filterEnvelope
-      ? transactions.filter((t) => (t.envelope_id || "__unassigned") === filterEnvelope)
+      ? transactions.filter((t) => expandSplits([t])
+        .some((row) => (row.envelope_id || "__unassigned") === filterEnvelope))
       : transactions
   ), [transactions, filterEnvelope]);
 
@@ -173,7 +178,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     if (!envelopeId || !after) return;
     const envelope = after.envelopes.find((e) => e.id === envelopeId);
     if (envelope?.limit_cents == null) return;
-    const spent = envelopeSpending([envelope], after.transactions)
+    const spent = envelopeSpending([envelope], expandSplits(after.transactions))
       .find((r) => r.envelope.id === envelopeId)?.spent || 0;
     if (spent > envelope.limit_cents) {
       onToast?.(`${envelope.name} is over its ${money(envelope.limit_cents)} limit — ` +
@@ -182,10 +187,15 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   };
 
   const saveTransaction = guard(async (tx) => {
-    if (editing?.id) await store.updateTransaction(editing.id, tx);
-    else await store.createTransaction(userId, tx);
+    const saved = editing?.id
+      ? await store.updateTransaction(editing.id, tx)
+      : await store.createTransaction(userId, tx);
     setModal(null); setEditing(null);
-    warnIfOverLimit(tx.envelope_id, await refresh());
+    const after = await refresh();
+    // The stored row decides, because the form can save a split row without its parts.
+    const spendingRows = expandSplits([saved]).filter((row) => row.kind !== "transfer");
+    const envelopeIds = new Set(spendingRows.map((row) => row.envelope_id));
+    envelopeIds.forEach((id) => warnIfOverLimit(id, after));
   });
 
   const removeTransaction = guard(async (id) => {
@@ -597,6 +607,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
                         side came from that account's own export. */}
                     {isTransfer ? (t.transfer_account_id ? `→ ${acctName(t.transfer_account_id)}` : "transfer")
                       : isStarting ? "starting balance"
+                      : t.splits?.length ? `split · ${t.splits.length} parts`
                       : env ? `${env.icon || ""} ${env.name}`
                       // Income has no envelope by design — envelopes track
                       // spending — so it is not the amber "you forgot one" case.

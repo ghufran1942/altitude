@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as store from "../../lib/budget/budgetStore.js";
 import { themeFor } from "../../theme/tokens.js";
@@ -15,6 +15,8 @@ vi.mock("../../lib/budget/budgetStore.js", () => ({
   getPaycheck: vi.fn(),
   listStarting: vi.fn(),
   existingHashes: vi.fn(),
+  createTransaction: vi.fn(),
+  updateTransaction: vi.fn(),
 }));
 
 const group = (id, name, sort_order, more) =>
@@ -37,7 +39,9 @@ function renderView({ groups = [], envelopes = [], transactions = [], allocation
   else if (typeof allocations === "function") store.listAllocations.mockImplementation(async (_u, m) => allocations(m));
   else store.listAllocations.mockResolvedValue(allocations);
   store.monthlyTotals.mockResolvedValue(totals);
-  render(<BudgetView C={themeFor(false)} font="sans-serif" display="sans-serif" userId="u1" onToast={vi.fn()} />);
+  const onToast = vi.fn();
+  render(<BudgetView C={themeFor(false)} font="sans-serif" display="sans-serif" userId="u1" onToast={onToast} />);
+  return onToast;
 }
 
 beforeEach(() => {
@@ -225,5 +229,135 @@ describe("BudgetView: envelope bar reference", () => {
     });
 
     expect(await screen.findByText("load allocations: boom")).toBeInTheDocument();
+  });
+});
+
+const part = (id, envelope_id, cents, transfer_account_id = null) =>
+  ({ id, envelope_id, amount_cents: cents, transfer_account_id });
+/** A split row; its own envelope_id must not be read. */
+const split = (id, envelope_id, splits) => ({
+  ...spend(id, envelope_id, -splits.reduce((sum, p) => sum + p.amount_cents, 0)), splits,
+});
+
+describe("BudgetView: split rows in the month view", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const envelopes = [
+    envelope("e1", "Groceries", { limit_cents: 5000 }),
+    envelope("e2", "Dining", { limit_cents: 1000 }),
+    envelope("e3", "Rent", { limit_cents: 100 }),
+  ];
+  const payees = () => screen.queryAllByText(/^payee /).map((el) => el.textContent);
+  const listCount = () => screen.getByText(/^(Transactions|Filtered) · \d+$/).textContent;
+  const cardValue = (label) => screen.getByText(label).nextSibling.textContent;
+  const spentOf = async (name) => (await rowOf(name)).lastElementChild.textContent;
+
+  // R-144, D-68, A121: one list row per split; the filter reads the parts.
+  it("lists a split row once and filters it by its parts", async () => {
+    renderView({
+      envelopes,
+      transactions: [
+        split("t1", "e3", [part("s1", "e1", -700), part("s2", "e2", -300)]),
+        split("t2", null, [part("s3", "e1", -200), part("s4", null, -100)]),
+        split("t3", "e2", [part("s5", "e1", -400), part("s6", null, -100, "a2")]),
+        spend("t4", "e3", 50),
+      ],
+    });
+
+    expect(await screen.findAllByText("split · 2 parts")).toHaveLength(3);
+    expect(payees()).toEqual(["payee t1", "payee t2", "payee t3", "payee t4"]);
+    expect(listCount()).toBe("Transactions · 4");
+    const cases = [
+      ["Groceries", ["payee t1", "payee t2", "payee t3"]],
+      ["Dining", ["payee t1"]],
+      ["Rent", ["payee t4"]],
+      ["Unassigned", ["payee t2", "payee t3"]],
+    ];
+    for (const [name, expected] of cases) {
+      fireEvent.click(await rowOf(name));
+      expect([name, payees(), listCount()]).toEqual([name, expected, `Filtered · ${expected.length}`]);
+      fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    }
+  });
+
+  // R-145, R-126, D-14: each part counts, transfer parts do not, and the row envelope is not read.
+  it.each([null, "e3"])("counts the parts of a split row with row envelope %s", async (rowEnvelope) => {
+    renderView({
+      envelopes,
+      transactions: [split("t1", rowEnvelope, [part("s1", "e1", -7000), part("s2", null, -3000, "a2")])],
+    });
+
+    expect(await spentOf("Groceries")).toBe("$70.00");
+    expect(await spentOf("Rent")).toBe("$0.00");
+    expect(cardValue("Spent")).toBe("$70.00");
+    expect(screen.queryByText("Unassigned")).not.toBeInTheDocument();
+  });
+
+  // R-145, A88: parts without envelope and above 0 are income; a split transaction counts once.
+  it("takes income from the parts and counts each split transaction once", async () => {
+    renderView({
+      envelopes,
+      transactions: [
+        split("t1", "e1", [part("s1", null, 2000), part("s2", null, 3000)]),
+        { ...spend("t2", "e1", 100), splits: [] },
+        spend("t3", "e2", 200),
+      ],
+    });
+
+    expect(await spentOf("Groceries")).toBe("$1.00");
+    expect(cardValue("Income")).toBe("$50.00");
+    expect(cardValue("Spent")).toBe("$3.00");
+    expect(cardValue("Transactions")).toBe("3");
+    expect(listCount()).toBe("Transactions · 3");
+  });
+
+  const over = (name, limit, spent) => `${name} is over its ${limit} limit — ${spent} spent in December 2026.`;
+  const groceries = over("Groceries", "$50.00", "$70.00");
+  const dining = over("Dining", "$10.00", "$30.00");
+  const toasts = [
+    ["two parts, in part order", [part("s1", "e1", -7000), part("s2", "e2", -3000)], [groceries, dining]],
+    ["two parts, reversed", [part("s2", "e2", -3000), part("s1", "e1", -7000)], [dining, groceries]],
+    ["two parts with one envelope", [part("s1", "e1", -4000), part("s2", "e1", -3000)], [groceries]],
+    // Groceries is over through t8, but its only part here is a transfer.
+    ["a transfer part", [part("s1", "e1", -3000, "a2"), part("s2", "e2", -3000)], [dining], [spend("t8", "e1", 6000)]],
+  ];
+  // Rent, the row envelope that the form sends, is over its limit through this row.
+  const rent = spend("t9", "e3", 500);
+
+  // R-217, D-68, A121: the parts of the row that the store returns decide; the onSave value has no splits.
+  it.each(toasts)("warns after a new split is saved: %s", async (_case, parts, expected, others = []) => {
+    const saved = split("t1", "e3", parts);
+    const onToast = renderView({ envelopes, transactions: [rent, ...others] });
+    store.createTransaction.mockImplementation(async () => {
+      store.listMonth.mockResolvedValue([saved, rent, ...others]);
+      return saved;
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+    fireEvent.change(screen.getByDisplayValue("Unassigned"), { target: { value: "e3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add transaction" }));
+
+    await waitFor(() => expect(onToast).toHaveBeenCalled());
+    expect(onToast.mock.calls.map(([text]) => text)).toEqual(expected);
+  });
+
+  // R-217, R-146: an edit warns from the returned row; a row without parts gives one toast as before.
+  it.each([
+    ["a split row", split("t1", "e3", [part("s1", "e1", -7000), part("s2", "e2", -3000)]), [groceries, dining]],
+    ["a row without parts", spend("t1", "e1", 7000), [groceries]],
+  ])("warns after an edit of %s is saved", async (_case, saved, expected) => {
+    const onToast = renderView({ envelopes, transactions: [saved, rent] });
+    store.updateTransaction.mockResolvedValue(saved);
+
+    fireEvent.click(await screen.findByText("payee t1"));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(onToast).toHaveBeenCalled());
+    expect(onToast.mock.calls.map(([text]) => text)).toEqual(expected);
   });
 });
