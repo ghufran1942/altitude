@@ -32,6 +32,7 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-26 | G-19 exception: `cargo audit` ignores only advisories of crates that are in `backend/Cargo.lock` but in no build; each ignored ID has a comment that names the crate and states that it is not compiled; an entry is removed when the lock file no longer holds the crate | T2 | `[advisories] ignore` in `backend/.cargo/audit.toml`, read by `cargo audit` in `backend/` in CI jobs `t2` and `t3`: RUSTSEC-2026-0459 (libsqlite3-sys 0.30.1, sqlx-sqlite), RUSTSEC-2023-0071 (rsa 0.9.10, sqlx-mysql) (decisions.md Addendum 2026-12-23, cargo audit) | yes |
 | G-27 | ST-31: no database text in a client answer on any route | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (tests written by the steps that have R-103, R-107 and R-160) | yes |
 | G-28 | NFR R-202: `App.test.jsx` run time at least 10 % lower after F19 | T1 | Figures before and after in the commit message of F19 (ST-19), checked in the chain review; no timed check, because the run time depends on machine load | yes |
+| G-29 | R-208, R-209, ST-39 exception: the test helper tries only a lost database connection again, at most 5 more times, and only at the connect | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (test `backend/tests/common_connect.rs`, written by step T02) | yes |
 
 ## Guardrail steps
 
