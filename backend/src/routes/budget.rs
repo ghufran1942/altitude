@@ -348,6 +348,18 @@ pub async fn update_envelope(
 
 /* ---------------- transactions ---------------- */
 
+/// One part of a split transaction.
+#[derive(Serialize, Deserialize)]
+pub struct SplitPart {
+    pub id: Uuid,
+    pub amount_cents: i64,
+    pub envelope_id: Option<Uuid>,
+    pub transfer_account_id: Option<Uuid>,
+    pub payee: Option<String>,
+    pub note: Option<String>,
+    pub sort_order: i32,
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Transaction {
     pub id: Uuid,
@@ -363,7 +375,19 @@ pub struct Transaction {
     pub cleared: bool,
     pub import_hash: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Empty when the transaction is not split.
+    #[sqlx(json)]
+    pub splits: Vec<SplitPart>,
 }
+
+/// The columns of a `Transaction`, for a `select` or a `returning` on
+/// `transactions`.
+const TRANSACTION_COLUMNS: &str = "transactions.*,
+     coalesce(
+       (select json_agg(p order by p.sort_order, p.id)
+        from transaction_splits p
+        where p.user_id = transactions.user_id and p.transaction_id = transactions.id),
+       '[]') as splits";
 
 #[derive(Deserialize)]
 pub struct NewTransaction {
@@ -434,16 +458,17 @@ pub async fn list_transactions(
             through: None,
         } => {
             let (start, end) = month_range(&m)?;
-            sqlx::query_as(
-                "select * from transactions
+            let sql = format!(
+                "select {TRANSACTION_COLUMNS} from transactions
                  where user_id = $1 and date >= $2 and date < $3
-                 order by date desc, created_at desc",
-            )
-            .bind(u.id)
-            .bind(start)
-            .bind(end)
-            .fetch_all(&s.pool)
-            .await?
+                 order by date desc, created_at desc"
+            );
+            sqlx::query_as(&sql)
+                .bind(u.id)
+                .bind(start)
+                .bind(end)
+                .fetch_all(&s.pool)
+                .await?
         }
         TransactionFilter {
             month: None,
@@ -451,10 +476,11 @@ pub async fn list_transactions(
             account_id: None,
             through: None,
         } if k == "starting" => {
-            sqlx::query_as("select * from transactions where user_id = $1 and kind = 'starting'")
-                .bind(u.id)
-                .fetch_all(&s.pool)
-                .await?
+            let sql = format!(
+                "select {TRANSACTION_COLUMNS} from transactions
+                 where user_id = $1 and kind = 'starting'"
+            );
+            sqlx::query_as(&sql).bind(u.id).fetch_all(&s.pool).await?
         }
         TransactionFilter {
             month: None,
@@ -462,16 +488,17 @@ pub async fn list_transactions(
             account_id: Some(a),
             through: Some(d),
         } => {
-            sqlx::query_as(
-                "select * from transactions
+            let sql = format!(
+                "select {TRANSACTION_COLUMNS} from transactions
                  where user_id = $1 and date <= $3
-                   and (account_id = $2 or transfer_account_id = $2)",
-            )
-            .bind(u.id)
-            .bind(a)
-            .bind(d)
-            .fetch_all(&s.pool)
-            .await?
+                   and (account_id = $2 or transfer_account_id = $2)"
+            );
+            sqlx::query_as(&sql)
+                .bind(u.id)
+                .bind(a)
+                .bind(d)
+                .fetch_all(&s.pool)
+                .await?
         }
         _ => {
             return Err(ApiError::BadRequest(
@@ -510,7 +537,7 @@ pub async fn create_transaction(
     u: AuthUser,
     Json(t): Json<NewTransaction>,
 ) -> ApiResult<(StatusCode, Json<Transaction>)> {
-    let sql = format!("{INSERT_TRANSACTION} returning *");
+    let sql = format!("{INSERT_TRANSACTION} returning {TRANSACTION_COLUMNS}");
     let row = bind_new(sqlx::query_as(&sql), u.id, t)
         .fetch_one(&s.pool)
         .await?;
@@ -523,7 +550,7 @@ pub async fn update_transaction(
     Path(id): Path<Uuid>,
     Json(p): Json<TransactionPatch>,
 ) -> ApiResult<Json<Transaction>> {
-    let row = sqlx::query_as(
+    let sql = format!(
         "update transactions set
            account_id = coalesce($3, account_id),
            date = coalesce($4, date),
@@ -536,28 +563,29 @@ pub async fn update_transaction(
            cleared = coalesce($15, cleared),
            import_hash = case when $16 then $17 else import_hash end
          where user_id = $1 and id = $2
-         returning *",
-    )
-    .bind(u.id)
-    .bind(id)
-    .bind(p.account_id)
-    .bind(p.date)
-    .bind(p.amount_cents)
-    .bind(p.payee.is_some())
-    .bind(p.payee.flatten())
-    .bind(p.note.is_some())
-    .bind(p.note.flatten())
-    .bind(p.envelope_id.is_some())
-    .bind(p.envelope_id.flatten())
-    .bind(p.transfer_account_id.is_some())
-    .bind(p.transfer_account_id.flatten())
-    .bind(p.kind)
-    .bind(p.cleared)
-    .bind(p.import_hash.is_some())
-    .bind(p.import_hash.flatten())
-    .fetch_optional(&s.pool)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+         returning {TRANSACTION_COLUMNS}"
+    );
+    let row = sqlx::query_as(&sql)
+        .bind(u.id)
+        .bind(id)
+        .bind(p.account_id)
+        .bind(p.date)
+        .bind(p.amount_cents)
+        .bind(p.payee.is_some())
+        .bind(p.payee.flatten())
+        .bind(p.note.is_some())
+        .bind(p.note.flatten())
+        .bind(p.envelope_id.is_some())
+        .bind(p.envelope_id.flatten())
+        .bind(p.transfer_account_id.is_some())
+        .bind(p.transfer_account_id.flatten())
+        .bind(p.kind)
+        .bind(p.cleared)
+        .bind(p.import_hash.is_some())
+        .bind(p.import_hash.flatten())
+        .fetch_optional(&s.pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
     Ok(Json(row))
 }
 
@@ -597,8 +625,10 @@ pub async fn import_transactions(
         )));
     }
     let total = r.rows.len();
-    let sql =
-        format!("{INSERT_TRANSACTION} on conflict (user_id, import_hash) do nothing returning *");
+    let sql = format!(
+        "{INSERT_TRANSACTION} on conflict (user_id, import_hash) do nothing
+         returning {TRANSACTION_COLUMNS}"
+    );
     let mut tx = s.pool.begin().await?;
     let mut inserted = 0usize;
     for row in r.rows {
