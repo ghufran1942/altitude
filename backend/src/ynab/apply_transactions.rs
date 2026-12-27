@@ -17,8 +17,8 @@ pub struct TransactionStats {
     pub upserted: u32,
     /// Transaction records not written because their account has no link (R-075, D-33).
     pub skipped: u32,
-    /// Transaction rows removed; a delete without a link or whose row is gone is not counted
-    /// (R-190).
+    /// Transaction rows removed by a delete, or because the transfer of the row is now on another
+    /// row (R-189); a delete without a link or whose row is gone is not counted (R-190).
     pub deleted: u32,
     /// Payee records written, changed or not.
     pub payees_upserted: u32,
@@ -76,7 +76,9 @@ pub async fn apply(
     for record in &changes.upserts {
         match linked_ids(&mut *conn, user, record).await? {
             Some(ids) => {
-                upsert(&mut *conn, user, record, &ids).await?;
+                if upsert(&mut *conn, user, record, &ids).await? {
+                    stats.deleted += 1;
+                }
                 stats.upserted += 1;
             }
             None => stats.skipped += 1,
@@ -138,32 +140,71 @@ async fn linked_ids(
     }))
 }
 
-/// Updates the linked row, or inserts one when there is no link or its row is gone (D-19). The
-/// link is written in both cases, because the payee id can change (D-3).
+/// Updates the row linked to the record's own id, else the row linked to its other id (R-076),
+/// or inserts one when neither link names a row that exists (D-19). Then only the ids of the
+/// record link to the row; another row of the other id is deleted (R-189, D-54). Returns `true`
+/// when it deleted such a row. The links are written in every case, because the payee id can
+/// change (D-3).
 async fn upsert(
     conn: &mut PgConnection,
     user: Uuid,
     record: &TransactionRecord,
     ids: &LinkedIds,
-) -> Result<(), sqlx::Error> {
-    let linked = link_get(&mut *conn, user, LinkKind::Transaction, &record.ynab_id).await?;
-    let updated = match linked {
+) -> Result<bool, sqlx::Error> {
+    let own = link_get(&mut *conn, user, LinkKind::Transaction, &record.ynab_id).await?;
+    let other = match &record.other_ynab_id {
+        Some(ynab_id) => link_get(&mut *conn, user, LinkKind::Transaction, ynab_id).await?,
+        None => None,
+    };
+    let mut updated = match own {
         Some(id) => update(&mut *conn, user, id, record, ids).await?,
         None => None,
     };
+    if let (None, Some(id)) = (updated, other) {
+        updated = update(&mut *conn, user, id, record, ids).await?;
+    }
     let id = match updated {
         Some(id) => id,
         None => insert(&mut *conn, user, record, ids).await?,
     };
-    link_set(
-        &mut *conn,
-        user,
-        LinkKind::Transaction,
-        &record.ynab_id,
-        id,
-        record.payee_ynab_id.as_deref(),
+    let other_deleted = match other {
+        Some(other) if other != id => delete(&mut *conn, user, other).await?,
+        _ => false,
+    };
+    delete_other_links(&mut *conn, user, id, record).await?;
+    for ynab_id in std::iter::once(&record.ynab_id).chain(&record.other_ynab_id) {
+        link_set(
+            &mut *conn,
+            user,
+            LinkKind::Transaction,
+            ynab_id,
+            id,
+            record.payee_ynab_id.as_deref(),
+        )
+        .await?;
+    }
+    Ok(other_deleted)
+}
+
+/// Deletes the transaction links of a row whose YNAB id is not one of the record's ids (R-189).
+async fn delete_other_links(
+    conn: &mut PgConnection,
+    user: Uuid,
+    id: Uuid,
+    record: &TransactionRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "delete from ynab_links where user_id = $1 and kind = $2 and altitude_id = $3 \
+         and ynab_id <> $4 and ynab_id is distinct from $5",
     )
-    .await
+    .bind(user)
+    .bind(LinkKind::Transaction.as_str())
+    .bind(id)
+    .bind(&record.ynab_id)
+    .bind(&record.other_ynab_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Updates the YNAB fields of a row and returns its id; `None` when the row no longer exists.

@@ -1,4 +1,5 @@
-//! Transaction and payee apply (R-073, R-074, R-075, R-077, R-080, R-150, R-159, R-188, R-190).
+//! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
+//! R-188, R-189, R-190).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -510,6 +511,8 @@ async fn deletes_apply_before_upserts() {
     let a = linked(&pool, user, "a").await;
     let t1 = linked(&pool, user, "t1").await;
     assert_eq!(a.1["amount_cents"], -900);
+    // R-188: both ids of the pair link to the row that the upsert wrote.
+    assert_eq!(linked(&pool, user, "b").await, a);
     let mut rows: Vec<Uuid> = sqlx::query_scalar("select id from transactions order by id")
         .fetch_all(&pool)
         .await
@@ -525,5 +528,203 @@ async fn deletes_apply_before_upserts() {
     .await
     .unwrap();
     assert_eq!(rows, expected);
+    guard.drop_db(pool).await;
+}
+
+/// The `(ynab_id, row id)` transaction links of the user, by YNAB id.
+async fn links(pool: &PgPool, user: Uuid) -> Vec<(String, Uuid)> {
+    sqlx::query_as(
+        "select ynab_id, altitude_id from ynab_links \
+         where user_id = $1 and kind = 'transaction' order by ynab_id",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn row_ids(pool: &PgPool, user: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar("select id from transactions where user_id = $1 order by id")
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+fn transfer(ynab_id: &str, other: Option<&str>, account: &str) -> TransactionRecord {
+    TransactionRecord {
+        other_ynab_id: other.map(Into::into),
+        kind: TxKind::Transfer,
+        ..record(ynab_id, account)
+    }
+}
+
+// R-076, R-077, D-54: both ids of a transfer link to one row, a record keyed by the other id
+// updates that row, and a delete of either id removes the row and both links. A transfer without
+// a counterpart id has 1 link.
+#[tokio::test]
+async fn transfer_ids_share_one_row() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let a2 = named(&pool, user, LinkKind::Account, "a2").await;
+
+    for deleted_id in ["a", "b"] {
+        let first = transfer("a", Some("b"), "a1");
+        assert_eq!(upsert(&pool, user, &[first]).await, (1, 0));
+        let made = linked(&pool, user, "a").await;
+        assert_eq!(linked(&pool, user, "b").await, made);
+        assert_eq!(row_ids(&pool, user).await, vec![made.0]);
+
+        let flipped = TransactionRecord {
+            amount_cents: 1250,
+            ..transfer("b", Some("a"), "a2")
+        };
+        assert_eq!(upsert(&pool, user, &[flipped]).await, (1, 0));
+        let updated = linked(&pool, user, "b").await;
+        assert_eq!(updated.0, made.0);
+        assert_eq!(updated.1["amount_cents"], 1250);
+        assert_eq!(updated.1["account_id"], json!(a2));
+        assert_eq!(linked(&pool, user, "a").await, updated);
+        assert_eq!(row_ids(&pool, user).await, vec![made.0]);
+
+        let stats = run(&pool, user, &deletes(&[deleted_id])).await;
+        assert_eq!(stats.deleted, 1, "delete {deleted_id}");
+        assert_eq!(links(&pool, user).await, vec![], "delete {deleted_id}");
+        assert!(row_ids(&pool, user).await.is_empty(), "delete {deleted_id}");
+    }
+
+    let alone = transfer("c", None, "a1");
+    assert_eq!(upsert(&pool, user, &[alone]).await, (1, 0));
+    let made = linked(&pool, user, "c").await.0;
+    assert_eq!(links(&pool, user).await, vec![("c".to_string(), made)]);
+    guard.drop_db(pool).await;
+}
+
+struct Relink {
+    name: &'static str,
+    /// The ids of each row before the run.
+    before: &'static [&'static [&'static str]],
+    /// Whether the last row of `before` is deleted in SQL, so that its links stay.
+    gone: bool,
+    changes: Vec<TransactionRecord>,
+    /// The ids of each row after the run.
+    after: &'static [&'static [&'static str]],
+    /// Whether `a` must still link to the first row.
+    keeps: bool,
+    deleted: u32,
+}
+
+// R-076, R-189, R-190, R-075, D-54, A95: after an upsert only the record's own id and its other
+// id link to the row. The own row of the other id is deleted and counted. A skipped record
+// changes nothing, and another user's links with the same ids stay.
+#[tokio::test]
+async fn only_the_ids_of_a_record_link_to_its_row() {
+    let (pool, guard, other) = setup().await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    linked_row(&pool, other, theirs, &["a", "b", "c"], &[]).await;
+    let other_links = links(&pool, other).await;
+
+    let plain = |id, amount_cents| TransactionRecord {
+        amount_cents,
+        ..record(id, "a1")
+    };
+    let pair = |other_id, account| transfer("a", Some(other_id), account);
+    let case = |name, before, changes, after, deleted| Relink {
+        name,
+        before,
+        gone: false,
+        changes,
+        after,
+        keeps: true,
+        deleted,
+    };
+    const PAIR: &[&[&str]] = &[&["a", "b"]];
+    const TWO: &[&[&str]] = &[&["a"], &["b"]];
+    let cases = [
+        case("plain a", PAIR, vec![plain("a", -1)], &[&["a"]], 0),
+        Relink {
+            keeps: false,
+            ..case(
+                "a then b",
+                PAIR,
+                vec![plain("a", -1), plain("b", -2)],
+                TWO,
+                0,
+            )
+        },
+        Relink {
+            keeps: false,
+            ..case(
+                "b then a",
+                PAIR,
+                vec![plain("b", -2), plain("a", -1)],
+                TWO,
+                0,
+            )
+        },
+        case(
+            "new other id",
+            PAIR,
+            vec![pair("c", "a1")],
+            &[&["a", "c"]],
+            0,
+        ),
+        // R-076: `a` has no link, so the record takes the row of its other id.
+        case("only b", &[&["b"]], vec![pair("b", "a1")], PAIR, 0),
+        case("two rows", TWO, vec![pair("b", "a1")], PAIR, 1),
+        Relink {
+            gone: true,
+            ..case("other row gone", TWO, vec![pair("b", "a1")], PAIR, 0)
+        },
+        case("skipped", TWO, vec![pair("b", "zz")], TWO, 0),
+    ];
+
+    for case in cases {
+        let name = case.name;
+        let user = new_user(&pool, &format!("{name}@example.com")).await;
+        let account = named(&pool, user, LinkKind::Account, "a1").await;
+        let mut seeded = Vec::new();
+        for ids in case.before {
+            seeded.push(linked_row(&pool, user, account, ids, &[]).await[0]);
+        }
+        if case.gone {
+            sqlx::query("delete from transactions where id = $1")
+                .bind(seeded[seeded.len() - 1])
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let changes = TransactionChanges {
+            upserts: case.changes.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&pool, user, &changes).await.deleted,
+            case.deleted,
+            "{name}"
+        );
+
+        let found = links(&pool, user).await;
+        let row_of = |id: &str| found.iter().find(|link| link.0 == id).map(|link| link.1);
+        let mut expected = Vec::new();
+        let mut rows = Vec::new();
+        for ids in case.after {
+            let row = row_of(ids[0]).unwrap_or_else(|| panic!("{name}: no link {}", ids[0]));
+            expected.extend(ids.iter().map(|id| (id.to_string(), row)));
+            rows.push(row);
+        }
+        expected.sort();
+        assert_eq!(found, expected, "{name}");
+        rows.sort();
+        assert_eq!(row_ids(&pool, user).await, rows, "{name}");
+        if case.keeps {
+            assert_eq!(row_of("a"), Some(seeded[0]), "{name}");
+        }
+        for record in case.changes.iter().filter(|r| r.account_ynab_id == "a1") {
+            let row = linked(&pool, user, &record.ynab_id).await.1;
+            assert_eq!(row["amount_cents"], record.amount_cents, "{name}");
+        }
+    }
+    assert_eq!(links(&pool, other).await, other_links);
     guard.drop_db(pool).await;
 }
