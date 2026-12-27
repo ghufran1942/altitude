@@ -7,6 +7,8 @@
    reimplemented here over the whole local ledger. That is fine at local
    volumes; the cloud path keeps them server-side for a reason. */
 
+import { splitError } from "./splits.js";
+
 const LOCAL_KEY = "altitude-budget-v1";
 
 /* New arrays on each call: callers push into them, so they must not be shared. */
@@ -18,8 +20,10 @@ function read() {
   try {
     const raw = localStorage.getItem(LOCAL_KEY);
     if (!raw) return emptyDb();
-    const db = JSON.parse(raw);
-    return { ...emptyDb(), ...db };
+    const db = { ...emptyDb(), ...JSON.parse(raw) };
+    // Rows saved before split parts existed have no `splits`.
+    db.transactions = db.transactions.map((t) => ({ splits: [], ...t }));
+    return db;
   } catch {
     return emptyDb();
   }
@@ -184,12 +188,41 @@ export async function accountTotals() {
   return [...totals.entries()].map(([account_id, total_cents]) => ({ account_id, total_cents }));
 }
 
+/** The parts as stored: new ids, in input order. `[]`, null and undefined mean not split. */
+const newParts = (splits) => (splits ?? []).map((part, i) => ({
+  id: uid(),
+  amount_cents: part.amount_cents,
+  envelope_id: part.envelope_id ?? null,
+  transfer_account_id: part.transfer_account_id ?? null,
+  payee: part.payee ?? null,
+  note: part.note ?? null,
+  sort_order: i,
+}));
+
+/** The reason the server refuses this split row, or null. The first that applies, in the server's order. */
+function splitRowError(row) {
+  const partsError = splitError(row.amount_cents, row.splits);
+  if (partsError) return partsError;
+  if (row.envelope_id) return "a split transaction cannot have an envelope";
+  if (row.transfer_account_id) return "a split transaction cannot be a transfer";
+  if (row.kind !== "normal") return "a split transaction must be kind normal";
+  return null;
+}
+
+/** Throws when the row has parts that the server would refuse. */
+function checkSplitRow(row) {
+  const error = row.splits.length ? splitRowError(row) : null;
+  if (error) throw new Error(error);
+}
+
 export async function createTransaction(userId, tx) {
   const db = read();
   const row = {
     id: uid(), envelope_id: null, transfer_account_id: null, payee: null, note: null,
-    kind: "normal", cleared: false, import_hash: null, ...tx, created_at: now(),
+    kind: "normal", cleared: false, import_hash: null, ...tx,
+    splits: newParts(tx.splits), created_at: now(),
   };
+  checkSplitRow(row);
   db.transactions.push(row);
   write(db);
   return row;
@@ -199,7 +232,13 @@ export async function updateTransaction(id, patch) {
   const db = read();
   const row = db.transactions.find((t) => t.id === id);
   if (!row) throw new Error("Transaction not found.");
-  Object.assign(row, patch);
+  const { splits, ...fields } = patch;
+  Object.assign(row, fields);
+  // An absent `splits` keeps the parts; `[]` or null removes them.
+  if (splits !== undefined) {
+    row.splits = newParts(splits);
+    checkSplitRow(row);
+  }
   write(db);
   return row;
 }
@@ -220,7 +259,8 @@ export async function importTransactions(userId, rows) {
     if (r.import_hash) seen.add(r.import_hash);
     db.transactions.push({
       id: uid(), envelope_id: null, transfer_account_id: null, payee: null, note: null,
-      kind: "normal", cleared: false, import_hash: null, ...r, created_at: now(),
+      kind: "normal", cleared: false, import_hash: null, ...r,
+      splits: [], created_at: now(), // as on the server, an import row has no parts
     });
     inserted++;
   });

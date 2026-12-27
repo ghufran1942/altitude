@@ -198,3 +198,176 @@ describe("local store: allocations", () => {
     expect(sent()).toEqual([]);
   });
 });
+
+/* ---------------- split parts ---------------- */
+
+const part = (amount_cents, extra) => ({ amount_cents, ...extra });
+const halves = () => [
+  part(-6000, { envelope_id: "e1", payee: "Market", note: "food" }),
+  part(-4000, { transfer_account_id: "y", payee: "Bank", note: "card" }),
+];
+const parent = (extra) => ({ account_id: "x", date: "2026-01-05", amount_cents: -10000, ...extra });
+const month = () => local.listMonth("u", "2026-01");
+/** The parts by amount, without the order the store gives them. */
+const byAmount = (row) => [...row.splits].sort((a, b) => a.amount_cents - b.amount_cents);
+const none = { envelope_id: null, transfer_account_id: null, payee: null, note: null };
+const stored = [
+  { ...none, amount_cents: -6000, envelope_id: "e1", payee: "Market", note: "food" },
+  { ...none, amount_cents: -4000, transfer_account_id: "y", payee: "Bank", note: "card" },
+];
+
+const COUNT = "a split needs 2 to 100 parts";
+const SUM = "split amounts must add up to amount_cents";
+const ENVELOPE = "a split transaction cannot have an envelope";
+const TRANSFER = "a split transaction cannot be a transfer";
+const KIND = "a split transaction must be kind normal";
+// [case, parts, parent fields, text]
+const refused = [
+  ["1 part", [part(-10000)], {}, COUNT],
+  ["101 parts", [part(-9900), ...Array(100).fill(part(-1))], {}, COUNT],
+  ["sum -9999", [part(-6000), part(-3999)], {}, SUM],
+  ["an envelope", halves(), { envelope_id: "e1" }, ENVELOPE],
+  ["a transfer account", halves(), { transfer_account_id: "y" }, TRANSFER],
+  ["kind starting", halves(), { kind: "starting" }, KIND],
+  ["wrong sum and envelope", [part(-1), part(-1)], { envelope_id: "e1" }, SUM],
+  ["envelope and transfer", halves(), { envelope_id: "e1", transfer_account_id: "y", kind: "transfer" }, ENVELOPE],
+  ["transfer account and kind", halves(), { transfer_account_id: "y", kind: "transfer" }, TRANSFER],
+];
+
+describe("cloud store: split parts", () => {
+  // R-131
+  it("passes splits through create and update", async () => {
+    const body = parent({ splits: halves() });
+    await cloud.createTransaction("u", body);
+    await cloud.updateTransaction("t1", { splits: [] });
+
+    expect(sent()).toEqual([["POST", "/transactions", body], ["PATCH", "/transactions/t1", { splits: [] }]]);
+  });
+});
+
+describe("local store: split parts", () => {
+  // R-133 (D-15, D-24)
+  it("stores the parts on the transaction, each with its own id, apart from the caller's array", async () => {
+    const splits = halves();
+    const row = await local.createTransaction("u", parent({ splits }));
+    expect(splits).toEqual(halves());
+    splits[0].amount_cents = -1;
+    splits.pop();
+
+    expect(byAmount(row)).toMatchObject(stored);
+    expect(await month()).toEqual([row]);
+    const ids = row.splits.map((p) => p.id);
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  // R-133 (R-122): 100 parts is the upper bound.
+  it("accepts 100 parts", async () => {
+    const row = await local.createTransaction("u", parent({ amount_cents: -100, splits: Array(100).fill(part(-1)) }));
+
+    expect(new Set(row.splits.map((p) => p.id)).size).toBe(100);
+  });
+
+  // R-133 (R-122, D-15 texts and their order)
+  it.each(refused)("refuses a create with %s and stores nothing", async (_case, splits, extra, text) => {
+    await expect(local.createTransaction("u", parent({ ...extra, splits }))).rejects.toThrow(new RegExp(`^${text}$`));
+    expect(await month()).toEqual([]);
+  });
+
+  // R-133 (R-122, D-15): the update is checked on the resulting row.
+  it.each(refused)("refuses an update with %s and changes nothing", async (_case, splits, extra, text) => {
+    const row = await local.createTransaction("u", parent(extra));
+    const before = await month();
+
+    await expect(local.updateTransaction(row.id, { splits })).rejects.toThrow(new RegExp(`^${text}$`));
+    expect(await month()).toEqual(before);
+  });
+
+  // R-133 (D-15): fields in the same patch are part of the resulting row.
+  it("checks new parts against the amount and envelope of the same update", async () => {
+    const row = await local.createTransaction("u", parent({ envelope_id: "e1" }));
+    const splits = halves();
+    const updated = await local.updateTransaction(row.id, { envelope_id: null, splits });
+    splits[0].amount_cents = -1;
+    expect(byAmount(updated)).toMatchObject(stored);
+
+    await expect(local.updateTransaction(row.id, { amount_cents: -9000, splits: halves() }))
+      .rejects.toThrow(new RegExp(`^${SUM}$`));
+    const next = [part(-5000), part(-4000)];
+    await local.updateTransaction(row.id, { amount_cents: -9000, splits: next });
+    expect(byAmount((await month())[0]).map((p) => p.amount_cents)).toEqual([-5000, -4000]);
+  });
+
+  // R-133 (R-123)
+  it("replaces all parts with new ones, and keeps them when splits is absent", async () => {
+    const row = await local.createTransaction("u", parent({ splits: halves() }));
+    const old = row.splits.map((p) => p.id);
+    await local.updateTransaction(row.id, { note: "n" });
+    expect((await month())[0].splits).toEqual(row.splits);
+
+    await local.updateTransaction(row.id, { splits: [part(-5000), part(-3000), part(-2000)] });
+    const [{ splits }] = await month();
+    expect(splits.map((p) => p.amount_cents).sort()).toEqual([-2000, -3000, -5000]);
+    expect(splits.filter((p) => old.includes(p.id))).toEqual([]);
+  });
+
+  // R-133 (R-123, R-195, A87)
+  it.each([[[]], [null]])("treats splits %j as not split, on create and on update", async (empty) => {
+    const made = await local.createTransaction("u", parent({ envelope_id: "e1", splits: empty }));
+    expect(await month()).toEqual([{ ...made, envelope_id: "e1", splits: [] }]);
+
+    await local.updateTransaction(made.id, { envelope_id: null, splits: halves() });
+    await local.updateTransaction(made.id, { envelope_id: "e2", splits: empty });
+    expect(await month()).toEqual([{ ...made, envelope_id: "e2", splits: [] }]);
+  });
+
+  // R-133 (D-15): every row carries splits.
+  it("gives splits [] on rows made or imported without it", async () => {
+    await local.createTransaction("u", parent({ kind: "starting" }));
+    await local.importTransactions("u", [parent()]);
+
+    expect((await month()).map((t) => t.splits)).toEqual([[], []]);
+    expect((await local.listStarting("u")).map((t) => t.splits)).toEqual([[]]);
+  });
+});
+
+/** Edit the stored transactions directly, for data the store itself cannot make. */
+const editSaved = (edit) => {
+  const key = localStorage.key(0);
+  const db = JSON.parse(localStorage.getItem(key));
+  db.transactions.forEach(edit);
+  localStorage.setItem(key, JSON.stringify(db));
+};
+
+describe("local store: split parts as saved", () => {
+  // R-133 (D-15)
+  it("gives parts new ids and positions, in input order, ignoring the caller's", async () => {
+    const amounts = [-3000, -5000, -2000];
+    const splits = amounts.map((a, i) => part(a, { id: "mine", sort_order: 9 - i }));
+    const saved = amounts.map((a, i) => ({ ...none, id: expect.any(String), amount_cents: a, sort_order: i }));
+
+    const row = await local.createTransaction("u", parent({ splits }));
+    expect(row.splits).toEqual(saved);
+    expect((await month())[0].splits).toEqual(row.splits);
+    const updated = await local.updateTransaction(row.id, { splits });
+    expect(updated.splits).toEqual(saved);
+    const ids = [...row.splits, ...updated.splits].map((p) => p.id);
+    expect(new Set([...ids, "mine"]).size).toBe(7);
+  });
+
+  // R-133 (D-15): data saved before split parts has no `splits` key.
+  it("lists a row saved without splits as not split", async () => {
+    await local.createTransaction("u", parent({ kind: "starting" }));
+    editSaved((t) => delete t.splits);
+
+    expect((await month()).map((t) => t.splits)).toEqual([[]]);
+    expect((await local.listStarting("u")).map((t) => t.splits)).toEqual([[]]);
+  });
+
+  // R-125
+  it("stores an imported row that carries splits with none", async () => {
+    await local.importTransactions("u", [parent({ splits: halves() })]);
+
+    expect((await month()).map((t) => t.splits)).toEqual([[]]);
+  });
+});
