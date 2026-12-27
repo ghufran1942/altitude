@@ -84,6 +84,7 @@ fn sync_error(e: SyncError) -> ApiError {
             ApiError::Upstream(e.to_string())
         }
         SyncError::Db(e) => db_error(e),
+        SyncError::Internal => ApiError::Internal(anyhow::anyhow!("ynab sync run panicked")),
     }
 }
 
@@ -99,6 +100,24 @@ fn join_error(e: tokio::task::JoinError) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use serde_json::{json, Value};
+
+    use crate::ynab::sync::SyncError;
+
+    // R-162, R-107, ST-42: a run that ended in a panic answers 500 with the fixed text.
+    #[tokio::test]
+    async fn internal_answers_500_internal_error() {
+        let response = super::sync_error(SyncError::Internal).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"error": "internal error"}));
+    }
+
     #[tokio::test]
     async fn join_error_leaves_out_the_panic_text() {
         let run = tokio::spawn(async { panic!("tok-secret-123") });
