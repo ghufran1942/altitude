@@ -418,3 +418,77 @@ async fn import_ignores_splits() {
     assert_eq!(counts(&app).await, (3, 0));
     app.cleanup().await;
 }
+
+// R-122 (D-15, A85, A87): a create with parts is refused with the first text
+// that applies, in the order count, sum, envelope, transfer, kind, and writes
+// nothing. 2 and 100 parts are the limits that are accepted.
+#[tokio::test]
+async fn create_refuses_parts_with_the_first_text_that_applies() {
+    const COUNT: &str = "a split needs 2 to 100 parts";
+    const SUM: &str = "split amounts must add up to amount_cents";
+    const ENVELOPE: &str = "a split transaction cannot have an envelope";
+    const TRANSFER: &str = "a split transaction cannot be a transfer";
+    const KIND: &str = "a split transaction must be kind normal";
+
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+
+    // A body of -10000 with parts of `amounts`, and `parent` fields on top.
+    let body = |amounts: &[i64], parent: Value| {
+        let parts = amounts.iter().map(|a| json!({"amount_cents": a}));
+        let mut body = split_body(&account, parts.collect());
+        let fields = parent.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        body
+    };
+    let (good, bad) = ([-6000, -4000], [-6000, -3999]);
+    // 101 parts that add up to -10000.
+    let mut too_many = vec![-100; 99];
+    too_many.extend([-50, -50]);
+    let all = json!({"envelope_id": e1, "transfer_account_id": y, "kind": "transfer"});
+    let cases = [
+        // One rule broken.
+        (body(&[-10000], json!({})), COUNT),
+        (body(&too_many, json!({})), COUNT),
+        (body(&bad, json!({})), SUM),
+        (body(&[-6000, -4001], json!({})), SUM),
+        // The true sum is not -2, although it is -2 in wrapping i64.
+        (
+            body(&[i64::MAX, i64::MAX], json!({"amount_cents": -2})),
+            SUM,
+        ),
+        (body(&good, json!({"envelope_id": e1})), ENVELOPE),
+        (body(&good, json!({"transfer_account_id": y})), TRANSFER),
+        (body(&good, json!({"kind": "transfer"})), KIND),
+        (body(&good, json!({"kind": "starting"})), KIND),
+        // Several rules broken: the first text wins.
+        (body(&[-1], all.clone()), COUNT),
+        (body(&[-1; 101], all.clone()), COUNT),
+        (body(&bad, all.clone()), SUM),
+        (body(&good, all.clone()), ENVELOPE),
+        (
+            body(&good, json!({"transfer_account_id": y, "kind": "transfer"})),
+            TRANSFER,
+        ),
+    ];
+    for (body, text) in cases {
+        let (status, answer) = app.post(TX, &t, body.clone()).await;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, json!({"error": text})),
+            "{body}"
+        );
+        assert_eq!(counts(&app).await, (0, 0), "{body}");
+    }
+
+    let unset = json!({"envelope_id": null, "transfer_account_id": null, "kind": "normal"});
+    for amounts in [good.to_vec(), vec![-100; 100]] {
+        let row = create(&app, &t, TX, body(&amounts, unset.clone())).await;
+        assert_eq!(row["splits"].as_array().unwrap().len(), amounts.len());
+    }
+    assert_eq!(counts(&app).await, (2, 102));
+    app.cleanup().await;
+}

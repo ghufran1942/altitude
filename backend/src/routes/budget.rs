@@ -32,6 +32,8 @@ where
 
 const IMPORT_MAX_ROWS: usize = 1000;
 const HASHES_MAX: usize = 5000;
+const SPLIT_MIN_PARTS: usize = 2;
+const SPLIT_MAX_PARTS: usize = 100;
 
 /* ---------------- accounts ---------------- */
 
@@ -547,6 +549,33 @@ fn bind_new<'q, S>(
         .bind(t.import_hash)
 }
 
+/// Refuse parts that do not fit their transaction, with the first text that
+/// applies.
+fn check_splits(
+    parts: &[NewSplitPart],
+    amount_cents: i64,
+    envelope_id: Option<Uuid>,
+    transfer_account_id: Option<Uuid>,
+    kind: &str,
+) -> ApiResult<()> {
+    // i128: the sum of the largest i64 amounts does not overflow.
+    let sum: i128 = parts.iter().map(|p| i128::from(p.amount_cents)).sum();
+    let text = if !(SPLIT_MIN_PARTS..=SPLIT_MAX_PARTS).contains(&parts.len()) {
+        "a split needs 2 to 100 parts"
+    } else if sum != i128::from(amount_cents) {
+        "split amounts must add up to amount_cents"
+    } else if envelope_id.is_some() {
+        "a split transaction cannot have an envelope"
+    } else if transfer_account_id.is_some() {
+        "a split transaction cannot be a transfer"
+    } else if kind != "normal" {
+        "a split transaction must be kind normal"
+    } else {
+        return Ok(());
+    };
+    Err(ApiError::BadRequest(text.into()))
+}
+
 /// Create a transaction and its split parts, all or nothing. Absent, null or
 /// empty `splits`: the transaction is not split.
 pub async fn create_transaction(
@@ -556,6 +585,15 @@ pub async fn create_transaction(
 ) -> ApiResult<(StatusCode, Json<Transaction>)> {
     let sql = format!("{INSERT_TRANSACTION} returning {TRANSACTION_COLUMNS}");
     let parts = t.splits.take().unwrap_or_default();
+    if !parts.is_empty() {
+        check_splits(
+            &parts,
+            t.amount_cents,
+            t.envelope_id,
+            t.transfer_account_id,
+            t.kind.as_deref().unwrap_or("normal"),
+        )?;
+    }
     let mut tx = s.pool.begin().await?;
     let mut row = bind_new(sqlx::query_as(&sql), u.id, t)
         .fetch_one(&mut *tx)
