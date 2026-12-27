@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::ynab::apply::{link_get, link_set};
-use crate::ynab::map_transactions::{TransactionChanges, TransactionRecord};
+use crate::ynab::map_transactions::{PairSide, TransactionChanges, TransactionRecord};
 use crate::ynab::model::LinkKind;
 
 /// Transaction and payee counts of one sync run. A stored report without a counter reads it as 0
@@ -144,7 +144,7 @@ async fn linked_ids(
 /// or inserts one when neither link names a row that exists (D-19). Then only the ids of the
 /// record link to the row; another row of the other id is deleted (R-189, D-54). Returns `true`
 /// when it deleted such a row. The links are written in every case, because the payee id can
-/// change (D-3).
+/// change (D-3). They keep their payee id when the only live side is not the kept one (R-192).
 async fn upsert(
     conn: &mut PgConnection,
     user: Uuid,
@@ -163,9 +163,15 @@ async fn upsert(
     if let (None, Some(id)) = (updated, other) {
         updated = update(&mut *conn, user, id, record, ids).await?;
     }
-    let id = match updated {
-        Some(id) => id,
-        None => insert(&mut *conn, user, record, ids).await?,
+    let (id, payee_ynab_id) = match updated {
+        Some(id) if record.only_side == Some(PairSide::Other) => {
+            (id, link_payee(&mut *conn, user, id).await?)
+        }
+        Some(id) => (id, record.payee_ynab_id.clone()),
+        None => {
+            let id = insert(&mut *conn, user, record, ids).await?;
+            (id, record.payee_ynab_id.clone())
+        }
     };
     let other_deleted = match other {
         Some(other) if other != id => delete(&mut *conn, user, other).await?,
@@ -179,11 +185,29 @@ async fn upsert(
             LinkKind::Transaction,
             ynab_id,
             id,
-            record.payee_ynab_id.as_deref(),
+            payee_ynab_id.as_deref(),
         )
         .await?;
     }
     Ok(other_deleted)
+}
+
+/// The YNAB payee id of a row's transaction links, if any. All links of a row hold the same one.
+async fn link_payee(
+    conn: &mut PgConnection,
+    user: Uuid,
+    id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let payee: Option<Option<String>> = sqlx::query_scalar(
+        "select payee_ynab_id from ynab_links \
+         where user_id = $1 and kind = $2 and altitude_id = $3 order by ynab_id limit 1",
+    )
+    .bind(user)
+    .bind(LinkKind::Transaction.as_str())
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(payee.flatten())
 }
 
 /// Deletes the transaction links of a row whose YNAB id is not one of the record's ids (R-189).
@@ -207,8 +231,31 @@ async fn delete_other_links(
     Ok(())
 }
 
+/// Whether an existing row takes the category of the record, also none (R-191, D-57). When only
+/// one side of a pair is live, only a side on an on-budget account tells the category.
+async fn takes_category(
+    conn: &mut PgConnection,
+    user: Uuid,
+    record: &TransactionRecord,
+    ids: &LinkedIds,
+) -> Result<bool, sqlx::Error> {
+    let side_account = match record.only_side {
+        None => return Ok(true),
+        Some(PairSide::Kept) => Some(ids.account),
+        Some(PairSide::Other) => ids.transfer_account,
+    };
+    let on_budget: Option<bool> =
+        sqlx::query_scalar("select on_budget from accounts where user_id = $1 and id = $2")
+            .bind(user)
+            .bind(side_account)
+            .fetch_optional(&mut *conn)
+            .await?;
+    Ok(on_budget == Some(true))
+}
+
 /// Updates the YNAB fields of a row and returns its id; `None` when the row no longer exists.
-/// `import_hash` stays (D-19).
+/// `import_hash` stays (D-19). The values that the only live side of a pair does not carry stay
+/// too: the envelope (R-191), and the payee, note and cleared flag of the kept side (R-192).
 async fn update(
     conn: &mut PgConnection,
     user: Uuid,
@@ -216,9 +263,15 @@ async fn update(
     record: &TransactionRecord,
     ids: &LinkedIds,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    let takes_category = takes_category(&mut *conn, user, record, ids).await?;
+    let takes_details = record.only_side != Some(PairSide::Other);
     sqlx::query_scalar(
-        "update transactions set account_id = $3, date = $4, amount_cents = $5, payee = $6, \
-         note = $7, envelope_id = $8, transfer_account_id = $9, kind = $10, cleared = $11 \
+        "update transactions set account_id = $3, date = $4, amount_cents = $5, \
+         payee = case when $13 then $6 else payee end, \
+         note = case when $13 then $7 else note end, \
+         envelope_id = case when $12 then $8 else envelope_id end, \
+         transfer_account_id = $9, kind = $10, \
+         cleared = case when $13 then $11 else cleared end \
          where id = $1 and user_id = $2 returning id",
     )
     .bind(id)
@@ -232,6 +285,8 @@ async fn update(
     .bind(ids.transfer_account)
     .bind(record.kind.as_str())
     .bind(record.cleared)
+    .bind(takes_category)
+    .bind(takes_details)
     .fetch_optional(&mut *conn)
     .await
 }

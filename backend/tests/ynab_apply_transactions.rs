@@ -1,5 +1,5 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
-//! R-188, R-189, R-190).
+//! R-188, R-189, R-190, R-191, R-192).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -8,7 +8,7 @@ use altitude_backend::config::YnabConfig;
 use altitude_backend::ynab::apply::link_set;
 use altitude_backend::ynab::apply_transactions::{apply, TransactionStats};
 use altitude_backend::ynab::map_transactions::{
-    PayeeRecord, TransactionChanges, TransactionRecord, TxKind,
+    PairSide, PayeeRecord, TransactionChanges, TransactionRecord, TxKind,
 };
 use altitude_backend::ynab::model::LinkKind;
 use altitude_backend::ynab::sync::status;
@@ -726,5 +726,161 @@ async fn only_the_ids_of_a_record_link_to_its_row() {
         }
     }
     assert_eq!(links(&pool, other).await, other_links);
+    guard.drop_db(pool).await;
+}
+
+const KEPT: Option<PairSide> = Some(PairSide::Kept);
+const OTHER: Option<PairSide> = Some(PairSide::Other);
+
+/// The record of the pair `a`/`b`, written from `from` to `to`.
+fn side(from: &str, to: &str, only_side: Option<PairSide>) -> TransactionRecord {
+    TransactionRecord {
+        transfer_account_ynab_id: Some(to.into()),
+        only_side,
+        ..transfer("a", Some("b"), from)
+    }
+}
+
+// R-191, D-57, A96, S3-D36, S3-D37: the lone side of a record is `account` when it is `Kept` and
+// `transfer account` when it is `Other`. An existing row takes the category, also none, only when
+// that side's account is on budget. A new row takes the record category. X is on budget, Y is a
+// tracking account, and the existing row has the envelope of `c1`.
+#[tokio::test]
+async fn a_lone_side_changes_the_envelope_only_when_its_account_is_on_budget() {
+    // Name, record from and to, only side, record category, existing row, envelope after.
+    type Category = Option<&'static str>;
+    type Case = (
+        &'static str,
+        [&'static str; 2],
+        Option<PairSide>,
+        Category,
+        bool,
+        Category,
+    );
+    const XY: [&str; 2] = ["x", "y"];
+    const YX: [&str; 2] = ["y", "x"];
+    let (c1, c2) = (Some("c1"), Some("c2"));
+    #[rustfmt::skip]
+    let cases: [Case; 11] = [
+        ("only a", XY, KEPT, c2, true, c2),
+        ("only a, none", XY, KEPT, None, true, None),
+        ("only b", XY, OTHER, None, true, c1),
+        ("only b, category", XY, OTHER, c2, true, c1),
+        ("only b, new", XY, OTHER, None, false, None),
+        ("only b, new, category", XY, OTHER, c2, false, c2),
+        ("both sides, none", XY, None, None, true, None),
+        ("swapped, only a", YX, KEPT, c2, true, c1),
+        ("swapped, only a, new", YX, KEPT, c2, false, c2),
+        ("swapped, only b", YX, OTHER, c2, true, c2),
+        ("swapped, only b, none", YX, OTHER, None, true, None),
+    ];
+    let (pool, guard, _) = setup().await;
+
+    for (name, [from, to], only_side, category, existing, after) in cases {
+        let user = new_user(&pool, &format!("{name}@example.com")).await;
+        named(&pool, user, LinkKind::Account, "x").await;
+        let tracking = named(&pool, user, LinkKind::Account, "y").await;
+        sqlx::query("update accounts set on_budget = false where id = $1")
+            .bind(tracking)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let e1 = named(&pool, user, LinkKind::Category, "c1").await;
+        let e2 = named(&pool, user, LinkKind::Category, "c2").await;
+        let envelope = |id: Category| id.map(|id| if id == "c1" { e1 } else { e2 });
+        if existing {
+            let seed = TransactionRecord {
+                category_ynab_id: c1.map(Into::into),
+                ..side(from, to, None)
+            };
+            assert_eq!(upsert(&pool, user, &[seed]).await, (1, 0), "{name}");
+        }
+
+        let change = TransactionRecord {
+            category_ynab_id: category.map(Into::into),
+            amount_cents: -900,
+            ..side(from, to, only_side)
+        };
+        assert_eq!(upsert(&pool, user, &[change]).await, (1, 0), "{name}");
+
+        let row = linked(&pool, user, "a").await.1;
+        assert_eq!(row["envelope_id"], json!(envelope(after)), "{name}");
+        assert_eq!(row["amount_cents"], -900, "{name}");
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-192, D-57, A96, D-3: a record with `only_side` `Other` leaves `payee`, `note`, `cleared` and
+// the payee id of the links of an existing row, and changes the date and amount. Other records
+// change all of them. A new row, also one in place of a row deleted in Altitude, takes all
+// values from the record.
+#[tokio::test]
+async fn the_other_side_alone_leaves_payee_note_and_cleared() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Row {
+        Exists,
+        Absent,
+        Gone,
+    }
+    // Name, only side, the row before, whether the row keeps its old values.
+    type Case = (&'static str, Option<PairSide>, Row, bool);
+    let cases: [Case; 5] = [
+        ("other", OTHER, Row::Exists, true),
+        ("kept", KEPT, Row::Exists, false),
+        ("both", None, Row::Exists, false),
+        ("other, new", OTHER, Row::Absent, false),
+        ("other, gone", OTHER, Row::Gone, false),
+    ];
+    let (pool, guard, _) = setup().await;
+
+    for (name, only_side, before, keeps) in cases {
+        let user = new_user(&pool, &format!("{name}@example.com")).await;
+        named(&pool, user, LinkKind::Account, "x").await;
+        named(&pool, user, LinkKind::Account, "y").await;
+        if before != Row::Absent {
+            let seed = TransactionRecord {
+                payee: Some("Transfer : Y".into()),
+                ..side("x", "y", None)
+            };
+            assert_eq!(upsert(&pool, user, &[seed]).await, (1, 0), "{name}");
+        }
+        if before == Row::Gone {
+            sqlx::query("delete from transactions where user_id = $1")
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let change = TransactionRecord {
+            date: "2026-03-09".parse().unwrap(),
+            amount_cents: -900,
+            payee: Some("Other".into()),
+            payee_ynab_id: Some("p2".into()),
+            note: Some("n2".into()),
+            cleared: false,
+            ..side("x", "y", only_side)
+        };
+        assert_eq!(upsert(&pool, user, &[change]).await, (1, 0), "{name}");
+
+        let (payee, note, cleared, payee_id) = if keeps {
+            ("Transfer : Y", "n1", true, "p1")
+        } else {
+            ("Other", "n2", false, "p2")
+        };
+        for id in ["a", "b"] {
+            let row = linked(&pool, user, id).await.1;
+            let got = json!([
+                row["date"],
+                row["amount_cents"],
+                row["payee"],
+                row["note"],
+                row["cleared"],
+                row["payee_ynab_id"],
+            ]);
+            let expected = json!(["2026-03-09", -900, payee, note, cleared, payee_id]);
+            assert_eq!(got, expected, "{name}, link {id}");
+        }
+    }
     guard.drop_db(pool).await;
 }
