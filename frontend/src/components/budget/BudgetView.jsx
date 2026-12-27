@@ -5,6 +5,7 @@ import {
   currentMonth, shiftMonth, monthLabel, monthSummary, envelopeSpending,
   accountBalances, netWorth, indexMonthlyTotals, baselineFor, startingAdjustment,
 } from "../../lib/budget/budget.js";
+import { groupEnvelopeRows } from "../../lib/budget/groups.js";
 import * as cloudStore from "../../lib/budget/budgetStore.js";
 import * as localStore from "../../lib/budget/localBudgetStore.js";
 import { TransactionForm, AccountManager, EnvelopeManager, smallBtn } from "./BudgetForms.jsx";
@@ -17,6 +18,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [month, setMonth] = useState(currentMonth());
   const [accounts, setAccounts] = useState([]);
   const [envelopes, setEnvelopes] = useState([]);
+  const [groups, setGroups] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [totals, setTotals] = useState([]);
   const [acctTotals, setAcctTotals] = useState([]);
@@ -50,12 +52,13 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   }, [store, userId]);
 
   const loadStatic = useCallback(async () => {
-    const [a, e, t, at, pc, st] = await Promise.all([
+    const [a, e, t, at, pc, st, g] = await Promise.all([
       store.listAccounts(userId), store.listEnvelopes(userId),
       store.monthlyTotals(userId), store.accountTotals(userId), store.getPaycheck(userId),
-      store.listStarting(userId),
+      store.listStarting(userId), store.listCategoryGroups(userId),
     ]);
     setAccounts(a); setEnvelopes(e); setTotals(t); setAcctTotals(at); setPaycheck(pc);
+    setGroups(g);
     setOpenings(new Map(st.map((r) => [r.account_id, r.amount_cents])));
     await refreshDue(pc);
     return { accounts: a, envelopes: e };
@@ -106,6 +109,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
 
   const summary = useMemo(() => monthSummary(transactions), [transactions]);
   const envRows = useMemo(() => envelopeSpending(envelopes, transactions), [envelopes, transactions]);
+  const envSections = useMemo(() => groupEnvelopeRows(envRows, groups), [envRows, groups]);
   const totalsIndex = useMemo(() => indexMonthlyTotals(
     totals.map((r) => ({ ...r, total_cents: Number(r.total_cents) }))), [totals]);
   const worth = useMemo(() => {
@@ -480,54 +484,60 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         </div>
       ) : (
         <div style={{ marginBottom: 20 }}>
-          {envRows.map(({ envelope, spent }) => {
-            /* An explicit limit beats the trailing average — it is what the
-               user actually asked to be measured against. */
-            const limit = envelope.limit_cents ?? null;
-            const base = limit ?? (envelope.id === "__unassigned" ? null
-              : baselineFor(envelope.id, totalsIndex, month));
-            // Refunds can net an envelope below zero; a negative bar width is
-            // not a thing, so floor it.
-            const pct = base ? Math.min(100, Math.max(0, Math.round((100 * spent) / base))) : 0;
-            const over = base != null && spent > base;
-            const active = filterEnvelope === envelope.id;
-            return (
-              <div key={envelope.id}
-                onClick={() => setFilterEnvelope(active ? "" : envelope.id)}
-                style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 6px",
-                  cursor: "pointer", borderRadius: 8, borderTop: `1px solid ${C.border}`,
-                  background: active ? C.bg : "transparent" }}>
-                <div style={{ width: isPhone ? 110 : 150, minWidth: 0, fontSize: 13,
-                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  <span style={{ marginRight: 7 }}>{envelope.icon}</span>{envelope.name}
-                </div>
-                {!isPhone && (
-                  <div style={{ flex: 1, maxWidth: 240, height: 5, borderRadius: 3,
-                    background: C.ringTrack, overflow: "hidden" }}>
-                    <div style={{ width: `${pct}%`, height: "100%",
-                      background: over ? C.amber : C.accent }} />
+          {envSections.map(({ group, rows }) => (
+            <div key={group ? group.id : "other"}>
+              <h3 style={{ margin: 0, padding: "12px 6px 6px", fontSize: 12, fontWeight: 700,
+                color: C.ink }}>{group ? group.name : "Other"}</h3>
+              {rows.map(({ envelope, spent }) => {
+                /* An explicit limit beats the trailing average — it is what the
+                   user actually asked to be measured against. */
+                const limit = envelope.limit_cents ?? null;
+                const base = limit ?? (envelope.id === "__unassigned" ? null
+                  : baselineFor(envelope.id, totalsIndex, month));
+                // Refunds can net an envelope below zero; a negative bar width is
+                // not a thing, so floor it.
+                const pct = base ? Math.min(100, Math.max(0, Math.round((100 * spent) / base))) : 0;
+                const over = base != null && spent > base;
+                const active = filterEnvelope === envelope.id;
+                return (
+                  <div key={envelope.id}
+                    onClick={() => setFilterEnvelope(active ? "" : envelope.id)}
+                    style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 6px",
+                      cursor: "pointer", borderRadius: 8, borderTop: `1px solid ${C.border}`,
+                      background: active ? C.bg : "transparent" }}>
+                    <div style={{ width: isPhone ? 110 : 150, minWidth: 0, fontSize: 13,
+                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span style={{ marginRight: 7 }}>{envelope.icon}</span>{envelope.name}
+                    </div>
+                    {!isPhone && (
+                      <div style={{ flex: 1, maxWidth: 240, height: 5, borderRadius: 3,
+                        background: C.ringTrack, overflow: "hidden" }}>
+                        <div style={{ width: `${pct}%`, height: "100%",
+                          background: over ? C.amber : C.accent }} />
+                      </div>
+                    )}
+                    <div style={{ flex: 1 }} />
+                    {/* Both columns keep their width even when empty, so the
+                        amounts stay in one line down the list. */}
+                    {!isPhone && (
+                      <span style={{ fontSize: 12, width: 96, textAlign: "right",
+                        color: limit != null && over ? C.amber : C.muted }}>
+                        {base == null ? "" : limit != null ? `limit ${money(limit)}` : `avg ${money(base)}`}
+                      </span>
+                    )}
+                    {!isPhone && (
+                      <span style={{ fontSize: 12, width: 92, textAlign: "right", fontWeight: 700,
+                        fontVariantNumeric: "tabular-nums", color: C.amber }}>
+                        {over ? `over ${money(spent - base)}` : ""}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 13, fontVariantNumeric: "tabular-nums", width: 92,
+                      textAlign: "right", color: over ? C.amber : C.ink }}>{money(spent)}</span>
                   </div>
-                )}
-                <div style={{ flex: 1 }} />
-                {/* Both columns keep their width even when empty, so the
-                    amounts stay in one line down the list. */}
-                {!isPhone && (
-                  <span style={{ fontSize: 12, width: 96, textAlign: "right",
-                    color: limit != null && over ? C.amber : C.muted }}>
-                    {base == null ? "" : limit != null ? `limit ${money(limit)}` : `avg ${money(base)}`}
-                  </span>
-                )}
-                {!isPhone && (
-                  <span style={{ fontSize: 12, width: 92, textAlign: "right", fontWeight: 700,
-                    fontVariantNumeric: "tabular-nums", color: C.amber }}>
-                    {over ? `over ${money(spent - base)}` : ""}
-                  </span>
-                )}
-                <span style={{ fontSize: 13, fontVariantNumeric: "tabular-nums", width: 92,
-                  textAlign: "right", color: over ? C.amber : C.ink }}>{money(spent)}</span>
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 
