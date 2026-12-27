@@ -212,6 +212,11 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     await store.updateEnvelope(id, patch);
   });
 
+  const addGroup = guard(async (group) => {
+    await store.createCategoryGroup(userId, group);
+    await refresh();
+  });
+
   const savePaycheckConfig = guard(async (config) => {
     const saved = await store.savePaycheck(userId, config);
     setPaycheck(saved);
@@ -624,8 +629,9 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
 
       {modal === "envelopes" && (
         <Modal C={C} title="Envelopes" onClose={() => setModal(null)}>
-          <EnvelopeManager C={C} font={font} envelopes={envelopes} spending={spendingByEnvelope}
-            onCreate={addEnvelope} onUpdate={patchEnvelope} />
+          <EnvelopeManager C={C} font={font} envelopes={envelopes} groups={groups}
+            spending={spendingByEnvelope} onCreate={addEnvelope} onUpdate={patchEnvelope}
+            onCreateGroup={addGroup} />
         </Modal>
       )}
 

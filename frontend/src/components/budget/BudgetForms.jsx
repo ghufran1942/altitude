@@ -357,9 +357,26 @@ function LimitInput({ C, font, envelope, onCommit }) {
   );
 }
 
-export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpdate }) {
+/** The category group of one envelope. An archived group is offered only while the envelope is in it. */
+function GroupSelect({ C, font, envelope, groups, onChoose }) {
+  const choices = groups.filter((g) => !g.archived || g.id === envelope.group_id);
+  const known = choices.some((g) => g.id === envelope.group_id);
+  return (
+    <select value={known ? envelope.group_id : ""} onChange={(e) => onChoose(e.target.value || null)}
+      aria-label={`Group for ${envelope.name}`}
+      style={{ ...fieldStyle(C, font), width: "calc(100% - 54px)", marginLeft: 54 }}>
+      <option value="">No group</option>
+      {choices.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+    </select>
+  );
+}
+
+export function EnvelopeManager({ C, font, envelopes, groups, spending, onCreate, onUpdate, onCreateGroup }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupError, setGroupError] = useState(null);
   const f = fieldStyle(C, font);
   const btn = smallBtn(C, font);
   const live = envelopes.filter((e) => !e.archived && e.kind !== "payment");
@@ -373,6 +390,22 @@ export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpda
       setName("");
     } catch { /* surfaced by the caller's toast */ }
     setBusy(false);
+  };
+
+  const addGroup = async () => {
+    if (groupBusy || !groupName.trim()) return;
+    setGroupBusy(true); setGroupError(null);
+    try {
+      await onCreateGroup({ name: groupName.trim() });
+      setGroupName("");
+    } catch (e) { setGroupError(e.message || "Could not create the group"); }
+    setGroupBusy(false);
+  };
+
+  const chooseGroup = async (id, groupId) => {
+    setGroupError(null);
+    try { await onUpdate(id, { group_id: groupId }); }
+    catch (e) { setGroupError(e.message || "Could not save the group"); }
   };
 
   const move = (id, dir) => {
@@ -396,7 +429,7 @@ export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpda
         const spent = spentIn(e.id);
         const over = e.limit_cents != null && spent > e.limit_cents;
         return (
-          <div key={e.id} style={{ display: "flex", alignItems: "center", gap: 8,
+          <div key={e.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8,
             padding: "8px 0", borderBottom: `1px solid ${C.border}` }}>
             <input value={e.icon || ""} onChange={(ev) => onUpdate(e.id, { icon: ev.target.value.slice(0, 2) })}
               aria-label={`Icon for ${e.name}`} style={{ ...f, width: 46, textAlign: "center" }} />
@@ -413,6 +446,8 @@ export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpda
             <button style={btn} onClick={() => move(e.id, 1)} disabled={i === live.length - 1} aria-label="Move down">↓</button>
             <button style={{ ...btn, color: C.danger }}
               onClick={() => onUpdate(e.id, { archived: true })}>Archive</button>
+            <GroupSelect C={C} font={font} envelope={e} groups={groups}
+              onChoose={(groupId) => chooseGroup(e.id, groupId)} />
           </div>
         );
       })}
@@ -424,6 +459,15 @@ export function EnvelopeManager({ C, font, envelopes, spending, onCreate, onUpda
           style={{ ...btn, background: C.accent, color: C.accentInk, borderColor: C.accent,
             fontSize: 13, padding: "7px 14px", opacity: busy || !name.trim() ? 0.5 : 1 }}>Add</button>
       </div>
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <input value={groupName} onChange={(e) => setGroupName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") addGroup(); }}
+          placeholder="New group" aria-label="New group name" style={{ ...f, flex: 1 }} />
+        <button onClick={addGroup} disabled={groupBusy || !groupName.trim()}
+          style={{ ...btn, background: C.accent, color: C.accentInk, borderColor: C.accent,
+            fontSize: 13, padding: "7px 14px", opacity: groupBusy || !groupName.trim() ? 0.5 : 1 }}>Add group</button>
+      </div>
+      {groupError && <div style={{ fontSize: 12, color: C.danger, marginTop: 8 }}>{groupError}</div>}
       <div style={{ fontSize: 12, color: C.muted, marginTop: 12, lineHeight: 1.6 }}>
         A monthly limit turns that envelope's bar into progress against the limit and
         warns you once the month's spending goes past it. Leave it blank to fall back
