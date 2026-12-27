@@ -1,6 +1,6 @@
 //! One sync run: its errors, its report and the stored status.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -101,7 +101,7 @@ pub async fn run_sync(
     user: Uuid,
     mode: SyncMode,
 ) -> Result<SyncReport, SyncError> {
-    let started_at = Utc::now();
+    let started_at = whole_micros(Utc::now());
     let result = sync_once(pool, cfg, user, mode, started_at).await;
     let failed = match &result {
         Err(
@@ -110,7 +110,7 @@ pub async fn run_sync(
         _ => None,
     };
     if let Some(err) = failed {
-        let finished_at = Utc::now();
+        let finished_at = whole_micros(Utc::now());
         let text = err.to_string();
         if let Err(store_err) = store_error(pool, user, &text, started_at, finished_at).await {
             tracing::error!(error = %store_err, "ynab sync could not store its error outcome");
@@ -123,6 +123,12 @@ pub async fn run_sync(
         );
     }
     result
+}
+
+/// Cuts an instant to whole microseconds, the precision of `timestamptz`, so that a run logs the
+/// same instants that it stores (R-163, D-48).
+fn whole_micros(instant: DateTime<Utc>) -> DateTime<Utc> {
+    instant.trunc_subsecs(6)
 }
 
 /// The steps of one run after `started_at`, all in one transaction that is rolled back when a
@@ -192,7 +198,7 @@ async fn sync_once(
             rounded_amounts: changes.rounded(),
             balance_differences: Vec::new(),
         };
-        let finished_at = Utc::now();
+        let finished_at = whole_micros(Utc::now());
         store_ok(&mut tx, user, &report, started_at, finished_at)
             .await
             .map_err(SyncError::Db)?;
@@ -397,14 +403,16 @@ fn deserialize_mode<'de, D: Deserializer<'de>>(d: D) -> Result<SyncMode, D::Erro
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use chrono::{DateTime, TimeZone, Timelike, Utc};
     use serde_json::json;
     use uuid::Uuid;
 
     use crate::ynab::apply::ApplyStats;
     use crate::ynab::client::YnabError;
     use crate::ynab::model::{MapError, SyncMode};
-    use crate::ynab::sync::{BalanceDifference, LastRun, SyncError, SyncReport, SyncStatus};
+    use crate::ynab::sync::{
+        whole_micros, BalanceDifference, LastRun, SyncError, SyncReport, SyncStatus,
+    };
 
     fn report() -> SyncReport {
         let mut stats = ApplyStats::default();
@@ -561,6 +569,34 @@ mod tests {
             ),
         ] {
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    /// 2026-01-02T03:04:05 UTC with `nanos` nanoseconds after the second.
+    fn at_nanos(nanos: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
+            .unwrap()
+            .with_nanosecond(nanos)
+            .unwrap()
+    }
+
+    // R-163, D-48: the part below one microsecond is cut, not rounded.
+    #[test]
+    fn run_time_below_a_microsecond_is_cut_not_rounded() {
+        assert_eq!(whole_micros(at_nanos(123_456_789)), at_nanos(123_456_000));
+    }
+
+    // R-163: the last nanosecond of a second is not carried into the next second.
+    #[test]
+    fn run_time_at_the_end_of_a_second_stays_in_that_second() {
+        assert_eq!(whole_micros(at_nanos(999_999_999)), at_nanos(999_999_000));
+    }
+
+    // R-163: a time that is already whole microseconds does not change.
+    #[test]
+    fn run_time_in_whole_microseconds_is_unchanged() {
+        for nanos in [0, 1_000, 123_456_000, 999_999_000] {
+            assert_eq!(whole_micros(at_nanos(nanos)), at_nanos(nanos));
         }
     }
 }
