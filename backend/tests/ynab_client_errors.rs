@@ -217,9 +217,10 @@ fn silent_url(head: &'static str) -> String {
     url
 }
 
-// R-027, D-10: no answer, or a body that stops, with a 2xx or a non-2xx status.
+// R-027, R-024, R-026, D-10, S1-C11: no answer, or a body that stops, with a 2xx or a non-2xx
+// status. A stopped non-2xx body is a timeout, not an Http error. The listener never completes
+// its answer, so only the client timeout can end the call and no time is checked (ST-39, A100).
 #[tokio::test]
-#[ignore = "T3: waits for the request timeout (ST-39)"]
 async fn silent_server_gives_the_timeout_error() {
     for head in [
         "",
@@ -227,13 +228,31 @@ async fn silent_server_gives_the_timeout_error() {
         "HTTP/1.1 500 X\r\nContent-Length: 9\r\n\r\n",
     ] {
         let mut cfg = config("tok-1", silent_url(head));
-        cfg.timeout = Duration::from_secs(1);
+        cfg.timeout = Duration::from_millis(200);
         let client = YnabClient::new(&cfg).unwrap();
         let err = client.get_plan("p1", None).await.unwrap_err();
         assert!(
-            matches!(err, YnabError::Timeout { secs: 1 }),
+            matches!(err, YnabError::Timeout { secs: 0 }),
             "{head:?}: {err:?}"
         );
-        assert_eq!(err.to_string(), "YNAB request timed out after 1 s");
+        // Whole seconds, cut: 200 ms is 0 s.
+        assert_eq!(
+            err.to_string(),
+            "YNAB request timed out after 0 s",
+            "{head:?}"
+        );
     }
+}
+
+// R-027, D-10: <n> is the timeout in whole seconds. The 200 ms test above shows 0 s, which a
+// client that always reports 0 would also give.
+#[tokio::test]
+#[ignore = "T3: waits for the request timeout (ST-39)"]
+async fn timeout_error_names_the_configured_seconds() {
+    let mut cfg = config("tok-1", silent_url(""));
+    cfg.timeout = Duration::from_secs(1);
+    let client = YnabClient::new(&cfg).unwrap();
+    let err = client.get_plan("p1", None).await.unwrap_err();
+    assert!(matches!(err, YnabError::Timeout { secs: 1 }), "{err:?}");
+    assert_eq!(err.to_string(), "YNAB request timed out after 1 s");
 }
