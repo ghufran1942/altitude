@@ -25,6 +25,11 @@ impl Month {
         }
         Ok(Month(value[..7].to_string()))
     }
+
+    /// The `YYYY-MM` text of the month (R-156, D-39).
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// The kind of a row in `ynab_links`.
@@ -93,7 +98,14 @@ mod tests {
     // R-036, D-31: any other text is refused and the text names the value.
     #[test]
     fn month_from_ynab_refuses_other_text() {
-        for bad in ["2026-03-15", "2026-3-01", ""] {
+        for bad in [
+            "2026-03-15",
+            "2026-3-01",
+            "",
+            "2o26-03-01",
+            "2026-0x-01",
+            "2026/03-01",
+        ] {
             let err = match Month::from_ynab(bad) {
                 Ok(m) => panic!("accepted {bad:?} as {}", m.0),
                 Err(e) => e,
@@ -119,6 +131,18 @@ mod tests {
         for bad in ["2026-00-01", "2026-13-01", "2026-19-01", "2026-20-01"] {
             let err = MapError::BadMonth(bad.to_string());
             assert_eq!(Month::from_ynab(bad), Err(err));
+        }
+    }
+
+    // R-156, R-155, D-39: as_str gives the YYYY-MM text of the month.
+    #[test]
+    fn month_as_str_gives_year_and_month() {
+        for (text, want) in [
+            ("2026-03-01", "2026-03"),
+            ("1999-11-01", "1999-11"),
+            ("2026-12-01", "2026-12"),
+        ] {
+            assert_eq!(Month::from_ynab(text).unwrap().as_str(), want);
         }
     }
 
