@@ -76,7 +76,6 @@ fn requested_mode(body: &Map<String, Value>) -> ApiResult<SyncMode> {
 /// The answer to a failed run (R-104, R-107, ST-29).
 fn sync_error(e: SyncError) -> ApiError {
     match e {
-        SyncError::NotConfigured => ApiError::NotFound,
         SyncError::FirstSyncRequired | SyncError::Busy | SyncError::PlanChanged { .. } => {
             ApiError::Conflict(e.to_string())
         }
@@ -88,7 +87,7 @@ fn sync_error(e: SyncError) -> ApiError {
     }
 }
 
-/// Always `Internal`: `From<sqlx::Error>` puts the database's text in some answers (ST-31).
+/// Always `Internal` (R-107): `From<sqlx::Error>` answers 400, 404, 409 or 503 for some errors.
 fn db_error(e: sqlx::Error) -> ApiError {
     ApiError::Internal(e.into())
 }

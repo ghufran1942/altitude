@@ -1,4 +1,4 @@
-//! The `/api/sync/ynab` routes (R-102 to R-104, R-106 to R-109). Needs `sandbox/run.sh`.
+//! The `/api/sync/ynab` routes (R-102 to R-104, R-106 to R-109, R-166). Needs `sandbox/run.sh`.
 
 mod common;
 mod fake_ynab;
@@ -20,11 +20,16 @@ const REPLACE: Option<&str> = Some(r#"{"replace": true}"#);
 
 /// An app with the sync on for Ann against `base_url`, and the access token of Ann.
 async fn setup(base_url: String) -> (TestApp, String) {
+    setup_with(base_url, Some(PLAN)).await
+}
+
+/// `setup` with another `YNAB_PLAN_ID`.
+async fn setup_with(base_url: String, plan: Option<&str>) -> (TestApp, String) {
     let mut config = Config::for_tests();
     config.ynab = Some(YnabConfig {
         token: Secret::new(TOKEN),
         user_email: "ann@example.com".to_string(),
-        plan_id: Some(PLAN.to_string()),
+        plan_id: plan.map(str::to_string),
         interval_minutes: 30,
         base_url,
         timeout: std::time::Duration::from_secs(5),
@@ -166,8 +171,8 @@ async fn status_first_sync_then_delta_and_bad_bodies() {
     held.rollback().await.unwrap();
     assert_eq!(fake.requests().len(), 2);
 
-    // ST-31: a database failure is the existing internal error, without the sqlx text. Other
-    // routes answer 23514 (check violation) and 22003 (out of range) with the database's text.
+    // ST-31: a database failure is the existing internal error, without the sqlx text, also for
+    // 23514 (check violation) and 22003 (out of range), which other routes answer with 400 (D-42).
     let internal = (StatusCode::INTERNAL_SERVER_ERROR, error("internal error"));
     for code in ["P0001", "23514", "22003"] {
         let failing = format!(
@@ -262,4 +267,39 @@ async fn standby_is_503() {
     assert_eq!(sync(&app, &ann, REPLACE).await, standby);
     assert!(fake.requests().is_empty());
     app.cleanup().await;
+}
+
+// R-166, R-107, R-088, D-5: without YNAB_PLAN_ID a replace selects the only plan of the token;
+// a failed selection is 502 with its text. `{}` before the first sync selects nothing (R-104).
+#[tokio::test]
+async fn replace_without_plan_id_selects_the_plan_or_answers_502() {
+    let none = r#"{"data":{"plans":[]}}"#;
+    let one = format!(r#"{{"data":{{"plans":[{{"id":"{PLAN}","name":"Household"}}]}}}}"#);
+    let two = r#"{"data":{"plans":[{"id":"p2","name":"Work"},{"id":"p1","name":"Home"}]}}"#;
+    let many = "YNAB_PLAN_ID is not set and the token has 2 plans: Home (p1), Work (p2)";
+    for (plans, failure) in [
+        (one.as_str(), None),
+        (none, Some("no YNAB plan found")),
+        (two, Some(many)),
+    ] {
+        let fake = FakeYnab::start_answers(vec![
+            ("/plans".to_string(), 200, plans.to_string()),
+            (format!("/plans/{PLAN}"), 200, FIXTURE.to_string()),
+        ])
+        .await;
+        let (app, ann) = setup_with(fake.url(), None).await;
+        assert_eq!(sync(&app, &ann, Some("{}")).await.0, StatusCode::CONFLICT);
+        assert!(fake.requests().is_empty());
+        let (status, answer) = sync(&app, &ann, REPLACE).await;
+        let (_, state) = sync(&app, &ann, None).await;
+        if let Some(text) = failure {
+            assert_eq!((status, answer), (StatusCode::BAD_GATEWAY, error(text)));
+            assert_eq!(state["last_run"]["error"], text);
+        } else {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["plan_id"], PLAN);
+            assert_eq!(state["plan_id"], PLAN);
+        }
+        app.cleanup().await;
+    }
 }

@@ -11,13 +11,12 @@ use crate::ynab::apply::{self, ApplyStats};
 use crate::ynab::client::{YnabClient, YnabError};
 use crate::ynab::map::map_plan;
 use crate::ynab::model::{MapError, SyncMode};
+use crate::ynab::wire::PlanSummary;
 
 /// A failed sync run. The texts of `Busy`, `PlanChanged`, `Standby` and
 /// `FirstSyncRequired` are the R-104 and R-107 response texts.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
-    #[error("not configured")]
-    NotConfigured,
     #[error("first sync replaces all budget data: send {{\"replace\": true}}")]
     FirstSyncRequired,
     #[error("a sync is already running")]
@@ -89,12 +88,13 @@ const SYNC_LOCK_CLASS: i32 = 84211;
 
 /// Runs one sync of `user` in one database transaction: fetch the plan export, apply it and
 /// store plan, knowledge and the ok outcome (R-082, R-092, R-148). Replace mode first removes
-/// the user's budget data. Delta mode sends the stored knowledge (R-083, R-149) and is refused
-/// with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the stored
-/// plan (R-089). A run that fails in the fetch, the mapping or the database work rolls back in
-/// full and then stores the error outcome (R-085, R-092, D-9); a refused run stores nothing.
-/// A run on a standby returns `Standby` (R-087) and a run while another run of the same user
-/// holds its lock returns `Busy` (R-086), both before any request.
+/// the user's budget data; when no plan is configured or stored it first selects one with
+/// `GET /plans` (R-088, R-093). Delta mode sends the stored knowledge (R-083, R-149) and is
+/// refused with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the
+/// stored plan (R-089). A run that fails in the plan selection, the fetch, the mapping or the
+/// database work rolls back in full and then stores the error outcome (R-085, R-092, D-9); a
+/// refused run stores nothing. A run on a standby returns `Standby` (R-087) and a run while
+/// another run of the same user holds its lock returns `Busy` (R-086), both before any request.
 pub async fn run_sync(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -163,15 +163,11 @@ async fn sync_once(
             return Err(SyncError::Busy);
         }
 
+        let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
         let (plan_id, last_knowledge) = match mode {
-            SyncMode::Replace => match &cfg.plan_id {
-                Some(id) => (id.clone(), None),
-                // Plan selection without YNAB_PLAN_ID is step S11 (R-088).
-                None => return Err(SyncError::NotConfigured),
-            },
+            SyncMode::Replace => (replace_plan(&mut tx, cfg, &client, user).await?, None),
             SyncMode::Delta => delta_start(&mut tx, cfg, user).await?,
         };
-        let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
         let export = client
             .get_plan(&plan_id, last_knowledge)
             .await
@@ -227,6 +223,51 @@ async fn sync_once(
         "ynab sync finished"
     );
     Ok(report)
+}
+
+/// Returns the plan of a replace run: `YNAB_PLAN_ID` when set, else the stored plan, else the
+/// only plan of the token, from one `GET /plans` (R-088, D-5).
+async fn replace_plan(
+    conn: &mut PgConnection,
+    cfg: &YnabConfig,
+    client: &YnabClient,
+    user: Uuid,
+) -> Result<String, SyncError> {
+    if let Some(id) = &cfg.plan_id {
+        return Ok(id.clone());
+    }
+    // The row of a user whose runs all failed has no plan.
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("select plan_id from ynab_sync_state where user_id = $1")
+            .bind(user)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(SyncError::Db)?;
+    if let Some(Some(stored)) = row {
+        return Ok(stored);
+    }
+    only_plan(client.list_plans().await.map_err(SyncError::Ynab)?)
+}
+
+/// The id of the only plan in `plans`. No plan or more than one is an error with the R-088
+/// text, which lists the plans by name, then id.
+fn only_plan(mut plans: Vec<PlanSummary>) -> Result<String, SyncError> {
+    match plans.as_slice() {
+        [] => Err(SyncError::Plan("no YNAB plan found".to_string())),
+        [plan] => Ok(plan.id.clone()),
+        _ => {
+            plans.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+            let list: Vec<String> = plans
+                .iter()
+                .map(|plan| format!("{} ({})", plan.name, plan.id))
+                .collect();
+            Err(SyncError::Plan(format!(
+                "YNAB_PLAN_ID is not set and the token has {} plans: {}",
+                list.len(),
+                list.join(", ")
+            )))
+        }
+    }
 }
 
 /// Returns the plan and the stored knowledge of a delta run. Refuses with `FirstSyncRequired`
