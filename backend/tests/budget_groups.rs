@@ -1,4 +1,4 @@
-//! Category group routes (R-115 to R-117), through the HTTP API.
+//! Category group routes and envelope `group_id` (R-115 to R-118), through the HTTP API.
 
 mod common;
 
@@ -134,5 +134,67 @@ async fn patch_changes_only_the_given_fields_of_an_own_group() {
     assert_eq!(app.patch(&unknown, &a, change).await, not_found);
     assert_eq!(list(&app, &a).await, json!([want, untouched]));
     assert_eq!(list(&app, &b).await, json!([]));
+    app.cleanup().await;
+}
+
+const ENVELOPES: &str = "/api/envelopes";
+
+// R-118 (D-16): envelope rows carry group_id; POST and PATCH set it, null
+// clears it, an absent field keeps it.
+#[tokio::test]
+async fn envelope_group_id_is_set_kept_and_cleared() {
+    let app = spawn().await;
+    let a = user(&app, "a@example.com").await;
+    let g = create(&app, &a, json!({"name": "Bills"})).await["id"].clone();
+    let h = create(&app, &a, json!({"name": "Fun"})).await["id"].clone();
+
+    let mut rows = Vec::new();
+    for (body, group) in [
+        (json!({"name": "in", "group_id": g}), &g),
+        (json!({"name": "null", "group_id": null}), &Value::Null),
+        (json!({"name": "absent"}), &Value::Null),
+    ] {
+        let (status, row) = app.post(ENVELOPES, &a, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{row}");
+        assert_eq!(row.get("group_id"), Some(group), "{row}");
+        rows.push(row);
+    }
+    assert_eq!(app.get(ENVELOPES, &a).await.1, json!(rows));
+
+    let mut want = rows.remove(0);
+    let url = format!("{ENVELOPES}/{}", want["id"].as_str().unwrap());
+    for (field, value) in [
+        ("name", json!("x")),
+        ("group_id", Value::Null),
+        ("group_id", h),
+        ("group_id", g),
+    ] {
+        want[field] = value.clone();
+        let (status, row) = app.patch(&url, &a, json!({ field: value })).await;
+        assert_eq!((status, &row), (StatusCode::OK, &want), "{field}");
+    }
+    assert_eq!(app.get(ENVELOPES, &a).await.1[0], want);
+    app.cleanup().await;
+}
+
+// R-118: another user's group is refused and nothing is written.
+#[tokio::test]
+async fn an_envelope_cannot_use_another_users_group() {
+    let app = spawn().await;
+    let a = user(&app, "a@example.com").await;
+    let b = user(&app, "b@example.com").await;
+    let theirs = create(&app, &b, json!({"name": "B"})).await["id"].clone();
+    let (status, row) = app.post(ENVELOPES, &a, json!({"name": "mine"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{row}");
+    let url = format!("{ENVELOPES}/{}", row["id"].as_str().unwrap());
+
+    let refused = (
+        StatusCode::BAD_REQUEST,
+        json!({"error": "unknown reference"}),
+    );
+    let body = json!({"name": "taken", "group_id": theirs});
+    assert_eq!(app.post(ENVELOPES, &a, body.clone()).await, refused);
+    assert_eq!(app.patch(&url, &a, body).await, refused);
+    assert_eq!(app.get(ENVELOPES, &a).await.1, json!([row]));
     app.cleanup().await;
 }

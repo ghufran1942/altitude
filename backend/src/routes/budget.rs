@@ -3,7 +3,7 @@
 //!
 //! Every query is limited to the signed-in user (`user_id = $1`). The
 //! composite foreign keys in the schema also stop a row from pointing at
-//! another user's account or envelope: such a request gets 400.
+//! another user's account, envelope or category group: such a request gets 400.
 //!
 //! Update bodies are partial. A field that is absent keeps its value. For a
 //! column that can be null, an explicit `null` clears it.
@@ -238,6 +238,7 @@ pub struct Envelope {
     pub sort_order: i32,
     pub archived: bool,
     pub limit_cents: Option<i64>,
+    pub group_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -250,6 +251,7 @@ pub struct NewEnvelope {
     pub sort_order: Option<i32>,
     pub archived: Option<bool>,
     pub limit_cents: Option<i64>,
+    pub group_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -264,6 +266,8 @@ pub struct EnvelopePatch {
     pub archived: Option<bool>,
     #[serde(default, deserialize_with = "nullable")]
     pub limit_cents: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub group_id: Option<Option<Uuid>>,
 }
 
 pub async fn list_envelopes(
@@ -285,8 +289,8 @@ pub async fn create_envelope(
     Json(e): Json<NewEnvelope>,
 ) -> ApiResult<(StatusCode, Json<Envelope>)> {
     let row = sqlx::query_as(
-        "insert into envelopes (user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents)
-         values ($1, $2, $3, coalesce($4, 'normal'), $5, coalesce($6, 0), coalesce($7, false), $8)
+        "insert into envelopes (user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents, group_id)
+         values ($1, $2, $3, coalesce($4, 'normal'), $5, coalesce($6, 0), coalesce($7, false), $8, $9)
          returning *",
     )
     .bind(u.id)
@@ -297,6 +301,7 @@ pub async fn create_envelope(
     .bind(e.sort_order)
     .bind(e.archived)
     .bind(e.limit_cents)
+    .bind(e.group_id)
     .fetch_one(&s.pool)
     .await?;
     Ok((StatusCode::CREATED, Json(row)))
@@ -316,7 +321,8 @@ pub async fn update_envelope(
            linked_account_id = case when $7 then $8 else linked_account_id end,
            sort_order = coalesce($9, sort_order),
            archived = coalesce($10, archived),
-           limit_cents = case when $11 then $12 else limit_cents end
+           limit_cents = case when $11 then $12 else limit_cents end,
+           group_id = case when $13 then $14 else group_id end
          where user_id = $1 and id = $2
          returning *",
     )
@@ -332,6 +338,8 @@ pub async fn update_envelope(
     .bind(p.archived)
     .bind(p.limit_cents.is_some())
     .bind(p.limit_cents.flatten())
+    .bind(p.group_id.is_some())
+    .bind(p.group_id.flatten())
     .fetch_optional(&s.pool)
     .await?
     .ok_or(ApiError::NotFound)?;
