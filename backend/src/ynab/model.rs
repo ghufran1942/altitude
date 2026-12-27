@@ -69,8 +69,6 @@ pub struct Known {
     pub payees: HashMap<String, String>,
     /// YNAB ids of known subtransactions.
     pub subtransaction_ids: HashSet<String>,
-    /// Name of a linked account of kind `credit` -> YNAB account id (R-066).
-    pub credit_accounts: HashMap<String, String>,
     /// YNAB category id -> YNAB account id of each linked payment envelope (R-066, D-55).
     pub payment_categories: HashMap<String, String>,
 }
@@ -164,7 +162,6 @@ mod tests {
         let k = Known {
             payees: Default::default(),
             subtransaction_ids: Default::default(),
-            credit_accounts: Default::default(),
             payment_categories: Default::default(),
         };
         assert!(k.payees.is_empty());

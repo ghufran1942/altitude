@@ -198,8 +198,7 @@ mod tests {
     }
 
     fn map(
-        accounts: &[(&str, &str, &str)],  // (id, name, type)
-        credit_accounts: &[(&str, &str)], // Known: (name, id)
+        accounts: &[(&str, &str, &str)], // (id, name, type)
         category_groups: Vec<CategoryGroup>,
         categories: Vec<Category>,
         mode: SyncMode,
@@ -208,20 +207,7 @@ mod tests {
             .iter()
             .map(|&(id, name, kind)| account(id, name, kind))
             .collect();
-        map_accounts(accounts, credit_accounts, category_groups, categories, mode)
-    }
-
-    fn map_accounts(
-        accounts: Vec<Account>,
-        credit_accounts: &[(&str, &str)], // Known: (name, id)
-        category_groups: Vec<CategoryGroup>,
-        categories: Vec<Category>,
-        mode: SyncMode,
-    ) -> CategoryChanges {
-        let mut known = Known::default();
-        for &(name, id) in credit_accounts {
-            known.credit_accounts.insert(name.into(), id.into());
-        }
+        let known = Known::default();
         map_known(accounts, &known, category_groups, categories, mode)
     }
 
@@ -270,7 +256,7 @@ mod tests {
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             let input = groups.map(|(id, h, i, d)| group(id, h, i, d));
-            let out = map(&[], &[], input.to_vec(), vec![], mode);
+            let out = map(&[], input.to_vec(), vec![], mode);
             let want = kept.map(|(id, archived, index)| {
                 record(id, archived, (mode == SyncMode::Replace).then_some(index))
             });
@@ -297,7 +283,7 @@ mod tests {
                 (vec![g0.clone()], vec![], 1),
                 (vec![], vec![], 0),
             ] {
-                let out = map(&[], &[], input, vec![], mode);
+                let out = map(&[], input, vec![], mode);
                 assert_eq!(out.groups, records, "{mode:?}");
                 assert_eq!(out.skipped_internal, skipped, "{mode:?}");
             }
@@ -339,7 +325,7 @@ mod tests {
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             let input = categories.map(|(id, g, h, i, d)| category(id, g, h, i, d));
-            let out = map(&[], &[], groups.to_vec(), input.to_vec(), mode);
+            let out = map(&[], groups.to_vec(), input.to_vec(), mode);
             let want = kept.map(|(id, group_id, archived, index)| EnvelopeRecord {
                 ynab_id: id.to_string(),
                 name: format!("name-{id}"),
@@ -362,7 +348,7 @@ mod tests {
         let c0 = category("c0", "g1", false, true, false);
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             for (input, skipped) in [(vec![c0.clone()], 1), (vec![], 0)] {
-                let out = map(&[], &[], vec![], input, mode);
+                let out = map(&[], vec![], input, mode);
                 assert_eq!(out.envelopes, vec![], "{mode:?}");
                 assert_eq!(out.skipped_internal, skipped, "{mode:?}");
             }
@@ -410,44 +396,27 @@ mod tests {
         let visa = |kind| ("a9", "Visa", kind);
         let card = visa("creditCard");
         let checking = ("a1", "Visa", "checking");
-        let known: &[(&str, &str)] = &[("Visa", "a9")];
-        // (group name, export accounts, Known.credit_accounts, linked account)
-        type Case<'a> = (
-            &'a str,
-            &'a [(&'a str, &'a str, &'a str)],
-            &'a [(&'a str, &'a str)],
-            Option<&'a str>,
-        );
+        // (group name, export accounts, linked account)
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str, &'a str)], Option<&'a str>);
         let cases: &[Case] = &[
-            (CARDS, &[card], &[], Some("a9")),
-            (CARDS, &[visa("lineOfCredit")], &[], Some("a9")),
-            (CARDS, &[], known, None),
-            (CARDS, &[card], &[("Visa", "old")], Some("a9")),
-            (CARDS, &[checking], known, None),
-            // the name of a known credit account links nothing
-            (CARDS, &[visa("checking")], known, None),
-            (CARDS, &[("a9", "Amex", "creditCard")], known, None),
-            (CARDS, &[checking, card], &[], Some("a9")),
-            (CARDS, &[card, checking], &[], Some("a9")),
-            (CARDS, &[checking], &[], None),
-            (CARDS, &[visa("otherLiability")], &[], None),
-            (CARDS, &[visa("mortgage")], &[], None),
-            (CARDS, &[("a9", "visa", "creditCard")], &[], None),
-            (
-                CARDS,
-                &[("a9", "Amex", "creditCard")],
-                &[("Amex", "a9")],
-                None,
-            ),
-            (CARDS, &[], &[], None),
-            ("Bills", &[card], known, None),
+            (CARDS, &[card], Some("a9")),
+            (CARDS, &[visa("lineOfCredit")], Some("a9")),
+            (CARDS, &[("a9", "Amex", "creditCard")], None),
+            (CARDS, &[checking, card], Some("a9")),
+            (CARDS, &[card, checking], Some("a9")),
+            (CARDS, &[checking], None),
+            (CARDS, &[visa("otherLiability")], None),
+            (CARDS, &[visa("mortgage")], None),
+            (CARDS, &[("a9", "visa", "creditCard")], None),
+            (CARDS, &[], None),
+            ("Bills", &[card], None),
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
-            for (row, &(group_name, accounts, credit, link)) in cases.iter().enumerate() {
+            for (row, &(group_name, accounts, link)) in cases.iter().enumerate() {
                 for internal in [false, true] {
                     let groups = vec![named_group("g", group_name, false)];
                     let input = vec![named_category("c", "g", "Visa", internal)];
-                    let out = map(accounts, credit, groups, input, mode);
+                    let out = map(accounts, groups, input, mode);
                     let hint = (mode == SyncMode::Replace).then_some(0);
                     let skipped = internal && link.is_none();
                     let want = (!skipped).then(|| envelope("c", "Visa", link, hint));
@@ -481,7 +450,7 @@ mod tests {
         ];
         for mode in [SyncMode::Replace, SyncMode::Delta] {
             let (g, c) = (groups.to_vec(), categories.to_vec());
-            let out = map(&accounts, &[("Store", "a3")], g, c, mode);
+            let out = map(&accounts, g, c, mode);
             let hint = |index| (mode == SyncMode::Replace).then_some(index);
             let want = [
                 envelope("c1", "Line", Some("a2"), hint(1)),
@@ -525,7 +494,7 @@ mod tests {
             for (row, (accounts, link)) in cases.iter().enumerate() {
                 let groups = vec![named_group("g", CARDS, false)];
                 let input = vec![named_category("c", "g", "Visa", true)];
-                let out = map_accounts(accounts.to_vec(), &[], groups, input, mode);
+                let out = map_known(accounts.to_vec(), &Known::default(), groups, input, mode);
                 let hint = (mode == SyncMode::Replace).then_some(0);
                 let want = [envelope("c", "Visa", Some(link), hint)];
                 assert_eq!(out.envelopes, want, "{mode:?}, row {row}");
@@ -541,7 +510,7 @@ mod tests {
         let card = ("a9", "Visa", "creditCard");
         let delta = |accounts: &[(&str, &str, &str)], internal| {
             let input = vec![named_category("c", "g", "Visa", internal)];
-            map(accounts, &[("Visa", "a9")], vec![], input, SyncMode::Delta)
+            map(accounts, vec![], input, SyncMode::Delta)
         };
         for accounts in [&[card][..], &[]] {
             let normal = delta(accounts, false);

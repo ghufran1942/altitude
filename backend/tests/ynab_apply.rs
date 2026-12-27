@@ -82,10 +82,10 @@ async fn count(pool: &PgPool, table: &str, user: Uuid) -> i64 {
         .unwrap()
 }
 
-// R-066: the three maps equal the rows; another user's rows are absent; unlinked and
-// non-credit accounts and non-subtransaction links do not count.
+// R-066: the three maps equal the rows; another user's rows are absent; accounts without a
+// payment envelope and non-subtransaction links do not count.
 #[tokio::test]
-async fn load_known_returns_payees_subtransaction_ids_and_credit_account_names() {
+async fn load_known_returns_payees_and_subtransaction_ids() {
     let (pool, guard) = common::new_database(&common::admin_url()).await;
     altitude_backend::migrate(&pool).await.unwrap();
     let a = new_user(&pool, "a@example.com").await;
@@ -116,7 +116,6 @@ async fn load_known_returns_payees_subtransaction_ids_and_credit_account_names()
                 ("p2".to_string(), "Cafe".to_string()),
             ]),
             subtransaction_ids: HashSet::from(["s1".to_string(), "s2".to_string()]),
-            credit_accounts: HashMap::from([("Visa".to_string(), "acc-visa".to_string())]),
             payment_categories: HashMap::new(),
         }
     );

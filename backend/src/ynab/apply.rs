@@ -14,7 +14,6 @@ use crate::ynab::apply_categories::{self, CategoryStats};
 use crate::ynab::apply_months::{self, MonthStats};
 use crate::ynab::apply_transactions::{self, TransactionStats};
 use crate::ynab::map::ChangeSet;
-use crate::ynab::map_accounts::AccountKind;
 use crate::ynab::map_categories::EnvelopeKind;
 use crate::ynab::model::{Known, LinkKind};
 
@@ -45,8 +44,8 @@ pub async fn apply(
     })
 }
 
-/// State from earlier syncs: payee names, linked subtransaction ids, linked credit accounts by
-/// name, and the linked account of each linked payment envelope (R-066, D-55).
+/// State from earlier syncs: payee names, linked subtransaction ids, and the linked account of
+/// each linked payment envelope (R-066, D-55).
 pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sqlx::Error> {
     let payees: Vec<(String, String)> =
         sqlx::query_as("select ynab_id, name from ynab_payees where user_id = $1")
@@ -60,17 +59,6 @@ pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sq
             .bind(LinkKind::Subtransaction.as_str())
             .fetch_all(&mut *conn)
             .await?;
-
-    let credit_accounts: Vec<(String, String)> = sqlx::query_as(
-        "select a.name, l.ynab_id from ynab_links l \
-         join accounts a on a.id = l.altitude_id and a.user_id = l.user_id \
-         where l.user_id = $1 and l.kind = $2 and a.kind = $3",
-    )
-    .bind(user)
-    .bind(LinkKind::Account.as_str())
-    .bind(AccountKind::Credit.as_str())
-    .fetch_all(&mut *conn)
-    .await?;
 
     let payment_categories: Vec<(String, String)> = sqlx::query_as(
         "select c.ynab_id, a.ynab_id from envelopes e \
@@ -89,7 +77,6 @@ pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sq
     Ok(Known {
         payees: payees.into_iter().collect::<HashMap<_, _>>(),
         subtransaction_ids: subtransaction_ids.into_iter().collect::<HashSet<_>>(),
-        credit_accounts: credit_accounts.into_iter().collect::<HashMap<_, _>>(),
         payment_categories: payment_categories.into_iter().collect::<HashMap<_, _>>(),
     })
 }
