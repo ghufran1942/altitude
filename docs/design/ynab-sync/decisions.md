@@ -328,3 +328,30 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (30 lines
 - A130. "Existing test files unchanged" (R-146) means the files that existed before this design.
 
 **Dropped, no effect for the user:** the mounted ref in `SyncPanel.jsx`; one failed `SyncPanel` test on a sleeping Mac; the test of an error thrown by `onSynced` (R-200, D-62); the unused import in `Heatmap.jsx`; the padded month in `/api/allocations` (solved in B03); the test of typed text after a removal in `SplitEditor`.
+
+## Addendum 2026-12-27: fifth gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (20 lines from waves 3 and 4). No question for the human was open.
+
+**Fault:** sqlx returns a connection to the pool in a spawned task, so `migrate` can ask for a second connection before the first is back. The test pool then opens a new one without the retry of D-69, and a loss there fails the test. A real t0 failed this way. Measured with a proxy that closes 3 % of the connections: 4, 2 and 4 failed tests in three runs with the present code, none in three runs with the cure of A134.
+
+**Assumptions**
+
+- A131. A lost connection is recognised by the start of the sqlx text, because sqlx adds its source location. Each of the 6 tries that is lost prints a line, numbered 1 to 6. The count check in the server error test stays (D-69, R-208).
+- A132. The amount of a deleted side in the export still helps to choose the side that keys the pair (D-12, R-179).
+- A133. A transfer side whose counterpart is in the export but does not point back can give no record and no counter: this is malformed data (S3-I258, S3-D37). The balance check shows the difference, in a delta only for an account that is in the export. ST-28 gets this exception.
+- A134. A test pool has 4 connections, all opened by `new_database` at the start, each with the retry; a full pool opens no new one. A test that needs more than 4 at once fails with `PoolTimedOut`. The two standby tests use the same helpers. Not covered: a connection that breaks after it was opened, and a loss in the middle of a statement.
+- A135. The sandbox allows 300 connections, because three checks at once could reach the present limit of 100. A running container keeps the old limit until one `sandbox/run.sh --fresh`; until then all tests work as now.
+- A136. `YnabClient::new` runs before the plan check. It sends no request; only the order of two errors changes.
+- A137. After a panic, a new run can get `Busy` for a moment. Nothing is stored or lost, and the next run works.
+- A138. A panic in the log line after the commit would show `failed` for a good run. Data and knowledge stay correct (D-45).
+- A139. The default panic hook may write the panic text to the server log. The sync code builds no panic text from the token or budget data (ST-03, R-162).
+- A140. If the lookup of the sync user fails, `tick` returns `Ran(Err(Db))` with one `warn` line. A skip writes no line. When a tick takes longer than the period, the next one follows at once and the one after it waits a full period (R-095, R-097).
+- A141. One ignored 1 s timeout test stays at T3, because it proves the seconds in the text (G-23, R-027).
+- A142. `run_every` needs a period above 0. `should_start_scheduler` ensures it (R-110).
+- A143. Tokio `time` comes through axum, reqwest and sqlx. If it were ever missing, the build would fail, not the running server.
+- A144. A 404 from `GET /plans` ends the run with `YNAB HTTP 404 (<id> <name>): plan not found`. `no YNAB plan found` is for a 200 answer with an empty list. Both answer 502 and change no budget data (S3-I4, R-022, R-088).
+
+**Rejected:** a retry around `migrate`, because it does not cover the statements after it.
+
+**Dropped, no effect for the user:** the pattern in the group test of `stores.test.js`; the wrong comment in `map_transactions.rs:1013`; the test of typed text after a removal in `SplitEditor`.
