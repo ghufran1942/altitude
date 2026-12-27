@@ -7,7 +7,7 @@
    reimplemented here over the whole local ledger. That is fine at local
    volumes; the cloud path keeps them server-side for a reason. */
 
-import { splitError } from "./splits.js";
+import { expandSplits, splitError } from "./splits.js";
 
 const LOCAL_KEY = "altitude-budget-v1";
 
@@ -154,10 +154,13 @@ export async function listStarting() {
   return read().transactions.filter((t) => t.kind === "starting");
 }
 
-/** Same grouping as budget_monthly_totals(): normal rows, by envelope and month. */
+/**
+ * Same grouping as budget_monthly_totals(): normal rows, by envelope and month.
+ * A split row counts by its parts; a part that is a transfer is left out.
+ */
 export async function monthlyTotals() {
   const totals = new Map();
-  read().transactions.forEach((t) => {
+  expandSplits(read().transactions).forEach((t) => {
     if (t.kind !== "normal") return;
     const key = `${t.envelope_id}|${t.date.slice(0, 7)}`;
     totals.set(key, (totals.get(key) || 0) + t.amount_cents);
@@ -176,7 +179,8 @@ export async function monthlyTotals() {
 /**
  * Same grouping as budget_account_totals(): every row, by account — counting
  * both ends of a transfer, since a transfer is one row and the receiving
- * account only appears on it as transfer_account_id.
+ * account only appears on it as transfer_account_id. A split row counts its
+ * own amount on its account, and each transfer part on the receiving account.
  */
 export async function accountTotals() {
   const totals = new Map();
@@ -184,6 +188,7 @@ export async function accountTotals() {
   read().transactions.forEach((t) => {
     bump(t.account_id, t.amount_cents);
     if (t.kind === "transfer") bump(t.transfer_account_id, -t.amount_cents);
+    t.splits.forEach((part) => bump(part.transfer_account_id, -part.amount_cents));
   });
   return [...totals.entries()].map(([account_id, total_cents]) => ({ account_id, total_cents }));
 }

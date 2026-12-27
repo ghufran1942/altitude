@@ -422,3 +422,54 @@ describe("local store: updates that keep split parts", () => {
     expect(await month()).toEqual([{ ...row, note: "x", splits: row.splits.slice(0, 2) }]);
   });
 });
+
+/* ---------------- totals of split parts ---------------- */
+
+const plain = (extra) => parent({ amount_cents: -500, envelope_id: "e1", ...extra });
+const split = (parts, extra) => parent({ splits: parts.map(([cents, e]) => part(cents, e)), ...extra });
+const E1 = { envelope_id: "e1" };
+const E2 = { envelope_id: "e2" };
+const toY = { transfer_account_id: "y" };
+/** `[envelope, month, cents]` rows of monthlyTotals, in a fixed order. */
+const monthly = async () => (await local.monthlyTotals("u"))
+  .map((r) => [r.envelope_id, r.month, r.total_cents]).sort((a, b) => String(a).localeCompare(String(b)));
+const balances = async () =>
+  Object.fromEntries((await local.accountTotals("u")).map((r) => [r.account_id, r.total_cents]));
+
+// [case, rows to create, edit of the saved rows, monthly totals, account totals]
+const totals = [
+  ["parts by envelope, added to plain rows (R-010)",
+    [split([[-6000, E1], [-4000, E2]], { date: "2026-03-10" }), plain({ date: "2026-03-11" })], null,
+    [["e1", "2026-03", -6500], ["e2", "2026-03", -4000]], { x: -10500 }],
+  ["a transfer part, on the other account only (R-011, R-013)",
+    [split([[-7000, E1], [-3000, toY]])], null,
+    [["e1", "2026-01", -7000]], { x: -10000, y: 3000 }],
+  ["a part without an envelope",
+    [split([[-6000, E1], [-4000, {}]])], null,
+    [[null, "2026-01", -4000], ["e1", "2026-01", -6000]], { x: -10000 }],
+  ["a split parent saved with an envelope, not counted twice",
+    [split([[-6000, E1], [-4000, E2]])], (t) => { t.envelope_id = "e9"; },
+    [["e1", "2026-01", -6000], ["e2", "2026-01", -4000]], { x: -10000 }],
+  ["parts of a parent that is not normal (R-011, R-013)",
+    [split([[-7000, E1], [-3000, toY]])], (t) => { t.kind = "starting"; },
+    [], { x: -10000, y: 3000 }],
+  ["parts that no longer add up, with the parent amount on its account (R-013)",
+    [split([[-6000, E1], [-3000, E2], [-1000, toY]])], (t) => { t.splits.pop(); },
+    [["e1", "2026-01", -6000], ["e2", "2026-01", -3000]], { x: -10000 }],
+  ["rows without parts, as before",
+    [plain(), plain({ amount_cents: -200, envelope_id: null }),
+      plain({ amount_cents: 5000, envelope_id: null, kind: "starting" }),
+      plain({ amount_cents: -300, envelope_id: null, kind: "transfer", ...toY })], null,
+    [[null, "2026-01", -200], ["e1", "2026-01", -500]], { x: 4000, y: 300 }],
+];
+
+describe("local store: totals of split parts", () => {
+  // R-133 (R-010, R-011, R-013, D-14)
+  it.each(totals)("counts %s", async (_case, rows, edit, byEnvelope, byAccount) => {
+    for (const row of rows) await local.createTransaction("u", row);
+    if (edit) editSaved(edit);
+
+    expect(await monthly()).toEqual(byEnvelope);
+    expect(await balances()).toEqual(byAccount);
+  });
+});
