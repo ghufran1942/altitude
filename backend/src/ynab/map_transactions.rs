@@ -28,6 +28,13 @@ impl TxKind {
     }
 }
 
+/// A side of a transfer pair: the side that keys the record, or the other one (D-57).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairSide {
+    Kept,
+    Other,
+}
+
 /// One transaction to insert or update. Ids are YNAB ids.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransactionRecord {
@@ -43,6 +50,10 @@ pub struct TransactionRecord {
     pub transfer_account_ynab_id: Option<String>,
     pub kind: TxKind,
     pub cleared: bool,
+    /// The one side of a transfer pair that is live in the export. None for a pair with both
+    /// sides live, a transfer without a counterpart id and a record that is not a transfer
+    /// (R-181).
+    pub only_side: Option<PairSide>,
 }
 
 /// One part of a split transaction. Ids are YNAB ids.
@@ -217,6 +228,7 @@ fn plain_record(tx: &Transaction, payee: Option<String>) -> (TransactionRecord, 
         transfer_account_ynab_id: None,
         kind: TxKind::Normal,
         cleared: matches!(tx.cleared.as_str(), "cleared" | "reconciled"),
+        only_side: None,
     };
     (record, rounded)
 }
@@ -267,6 +279,14 @@ fn transfer_record(
     if !is_kept && other_side.is_some() {
         return None;
     }
+    let is_other_live = other_side.is_some_and(|other| !other.deleted);
+    let only_side = if other_id.is_none() || is_other_live {
+        None
+    } else if is_kept {
+        Some(PairSide::Kept)
+    } else {
+        Some(PairSide::Other)
+    };
     let (ynab_id, other_ynab_id) = match other_id {
         // The kept side is not in the export, but it keys the record (R-055).
         Some(kept_id) if !is_kept => (kept_id, Some(tx.id.clone())),
@@ -283,6 +303,7 @@ fn transfer_record(
         category_ynab_id: record.category_ynab_id.or(other_category), // R-056
         transfer_account_ynab_id: Some(to.to_string()),
         kind: TxKind::Transfer,
+        only_side,
         ..record
     };
     // The record is written from the account that the money leaves (R-179). Amount 0 stays on
@@ -487,6 +508,7 @@ mod tests {
                 transfer_account_ynab_id: None,
                 kind: TxKind::Normal,
                 cleared: is_cleared,
+                only_side: None,
             });
         }
         let out = map_transactions(&plan(payees, input), &known);
@@ -564,36 +586,40 @@ mod tests {
         const D: Side = ("d", 70, "W", "Z", Some("c"), None);
         const AB: Row = ("a", Some("b"), "a", "X", "Y", -5000, None);
         const ZERO: Row = ("a", Some("b"), "a", "X", "Y", 0, None);
-        let cases: [(&[Side], &[Row], u32); 22] = [
-            (&[A, B], &[AB], 0),
-            (&[B, A], &[AB], 0),
-            (&[A], &[AB], 0),
-            (&[B], &[("a", Some("b"), "b", "X", "Y", -5000, None)], 0),
-            (&[A0, B0], &[ZERO], 0),
-            (&[B0, A0], &[ZERO], 0),
-            (&[A0], &[ZERO], 0),
-            (&[B0], &[("a", Some("b"), "b", "X", "Y", 0, None)], 0),
-            (&[A, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0),
-            (&[B2, A], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0),
-            (&[A1, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
-            (&[B2, A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
-            (&[A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0),
-            (&[B2], &[("a", Some("b"), "b", "X", "Y", -5000, Some("c2"))], 0),
-            (&[("b", 100, "Y", "X", None, None)], &[("b", None, "b", "X", "Y", -10, None)], 0),
-            (&[("a", -100, "X", "Y", None, None)], &[("a", None, "a", "X", "Y", -10, None)], 0),
-            (&[("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
-            (&[("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "b", "X", "Y", -5001, None)], 1),
-            (&[("b", 0, "Y", "X", None, None)], &[("b", None, "b", "Y", "X", 0, None)], 0),
-            (&[("a", -50005, "X", "Y", Some("b"), None), ("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
-            (&[("b", 50005, "Y", "X", Some("a"), None), ("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1),
-            (&[B, A, D, C], &[AB, ("c", Some("d"), "c", "Z", "W", -7, None)], 0),
+        // Every record of a case has the same `only_side` (R-181).
+        type Case = (&'static [Side], &'static [Row], u32, Option<PairSide>);
+        const KEPT: Option<PairSide> = Some(PairSide::Kept);
+        const OTHER: Option<PairSide> = Some(PairSide::Other);
+        let cases: [Case; 22] = [
+            (&[A, B], &[AB], 0, None),
+            (&[B, A], &[AB], 0, None),
+            (&[A], &[AB], 0, KEPT),
+            (&[B], &[("a", Some("b"), "b", "X", "Y", -5000, None)], 0, OTHER),
+            (&[A0, B0], &[ZERO], 0, None),
+            (&[B0, A0], &[ZERO], 0, None),
+            (&[A0], &[ZERO], 0, KEPT),
+            (&[B0], &[("a", Some("b"), "b", "X", "Y", 0, None)], 0, OTHER),
+            (&[A, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0, None),
+            (&[B2, A], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))], 0, None),
+            (&[A1, B2], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0, None),
+            (&[B2, A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0, None),
+            (&[A1], &[("a", Some("b"), "a", "X", "Y", -5000, Some("c1"))], 0, KEPT),
+            (&[B2], &[("a", Some("b"), "b", "X", "Y", -5000, Some("c2"))], 0, OTHER),
+            (&[("b", 100, "Y", "X", None, None)], &[("b", None, "b", "X", "Y", -10, None)], 0, None),
+            (&[("a", -100, "X", "Y", None, None)], &[("a", None, "a", "X", "Y", -10, None)], 0, None),
+            (&[("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1, KEPT),
+            (&[("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "b", "X", "Y", -5001, None)], 1, OTHER),
+            (&[("b", 0, "Y", "X", None, None)], &[("b", None, "b", "Y", "X", 0, None)], 0, None),
+            (&[("a", -50005, "X", "Y", Some("b"), None), ("b", 50005, "Y", "X", Some("a"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1, None),
+            (&[("b", 50005, "Y", "X", Some("a"), None), ("a", -50005, "X", "Y", Some("b"), None)], &[("a", Some("b"), "a", "X", "Y", -5001, None)], 1, None),
+            (&[B, A, D, C], &[AB, ("c", Some("d"), "c", "Z", "W", -7, None)], 0, None),
         ];
         let date = |id| NaiveDate::from_ymd_opt(2026, 1, if id == "b" { 2 } else { 1 });
         let mut known = Known::default();
         for id in ["a", "b", "c", "d"] {
             known.payees.insert(format!("p{id}"), format!("name {id}"));
         }
-        for (sides, rows, rounded) in cases {
+        for (sides, rows, rounded, only_side) in cases {
             let input = sides.iter().map(|&(id, amount, account, to, other, category)| Transaction {
                 date: date(id).unwrap(),
                 memo: Some(format!("memo {id}")),
@@ -618,6 +644,7 @@ mod tests {
                 transfer_account_ynab_id: Some(to.to_string()),
                 kind: TxKind::Transfer,
                 cleared: from != "b",
+                only_side,
             }).collect();
             let out = map_transactions(&plan(vec![], input.collect()), &known);
             assert_eq!(out.upserts, want, "{sides:?}");
@@ -834,6 +861,7 @@ mod tests {
                 transfer_account_ynab_id: None,
                 kind: if starting { TxKind::Starting } else { TxKind::Normal },
                 cleared: true,
+                only_side: None,
             };
             let out = map_transactions(&plan(payees.into_iter().collect(), vec![input]), &known);
             assert_eq!(out.upserts, vec![want], "{payee_id:?}");
@@ -910,7 +938,11 @@ mod tests {
     }
 
     /// The transfer record that `row` describes, for the input of `map_sides`.
-    fn side_record(row: Row, payee: Option<&str>) -> TransactionRecord {
+    fn side_record(
+        row: Row,
+        payee: Option<&str>,
+        only_side: Option<PairSide>,
+    ) -> TransactionRecord {
         let (key, other, from, account, to, cents, category) = row;
         TransactionRecord {
             ynab_id: key.to_string(),
@@ -925,6 +957,7 @@ mod tests {
             transfer_account_ynab_id: Some(to.to_string()),
             kind: TxKind::Transfer,
             cleared: from != "b",
+            only_side,
         }
     }
 
@@ -963,7 +996,7 @@ mod tests {
             let b: Side = ("b", amount_b, "Y", "X", Some("a"), category_b);
             for sides in [[a, b], [b, a]] {
                 let out = map_sides(&sides, &[], None);
-                assert_eq!(out.upserts, vec![side_record(row, None)], "{sides:?}");
+                assert_eq!(out.upserts, vec![side_record(row, None, None)], "{sides:?}");
                 assert_eq!(out.deletes, Vec::<String>::new(), "{sides:?}");
                 assert_eq!(out.rounded, rounded, "{sides:?}");
             }
@@ -996,7 +1029,10 @@ mod tests {
             let b: Side = ("b", amount_b, "Y", "X", Some("a"), Some("c2"));
             for sides in [[a, b], [b, a]] {
                 let out = map_sides(&sides, &[gone], None);
-                let want: Vec<_> = row.into_iter().map(|row| side_record(row, None)).collect();
+                let want: Vec<_> = row
+                    .into_iter()
+                    .map(|row| side_record(row, None, Some(PairSide::Kept)))
+                    .collect();
                 assert_eq!(out.upserts, want, "{sides:?} deleted {gone}");
                 assert_eq!(out.deletes, [gone], "{sides:?} deleted {gone}");
                 assert_eq!(out.rounded, 0, "{sides:?} deleted {gone}");
@@ -1010,18 +1046,95 @@ mod tests {
     #[rustfmt::skip]
     fn map_transactions_keeps_a_starting_balance_transfer_as_a_transfer() {
         const PAYEE: Option<&str> = Some("Starting Balance");
-        let cases: [(&[Side], Row); 4] = [
-            (&[("a", -50000, "X", "Y", Some("b"), Some("c0"))], ("a", Some("b"), "a", "X", "Y", -5000, Some("c0"))),
-            (&[("b", 50000, "Y", "X", Some("a"), Some("c0"))], ("a", Some("b"), "b", "X", "Y", -5000, Some("c0"))),
+        type Case = (&'static [Side], Row, Option<PairSide>);
+        let cases: [Case; 4] = [
+            (&[("a", -50000, "X", "Y", Some("b"), Some("c0"))], ("a", Some("b"), "a", "X", "Y", -5000, Some("c0")), Some(PairSide::Kept)),
+            (&[("b", 50000, "Y", "X", Some("a"), Some("c0"))], ("a", Some("b"), "b", "X", "Y", -5000, Some("c0")), Some(PairSide::Other)),
             (&[("a", -50000, "X", "Y", Some("b"), None), ("b", 50000, "Y", "X", Some("a"), Some("c2"))],
-                ("a", Some("b"), "a", "X", "Y", -5000, Some("c2"))),
+                ("a", Some("b"), "a", "X", "Y", -5000, Some("c2")), None),
             (&[("a", 50000, "X", "Y", Some("b"), None), ("b", 50000, "Y", "X", Some("a"), None)],
-                ("a", Some("b"), "a", "Y", "X", -5000, None)),
+                ("a", Some("b"), "a", "Y", "X", -5000, None), None),
         ];
-        for (sides, row) in cases {
+        for (sides, row, only_side) in cases {
             let out = map_sides(sides, &[], PAYEE);
-            assert_eq!(out.upserts, vec![side_record(row, PAYEE)], "{sides:?}");
+            assert_eq!(out.upserts, vec![side_record(row, PAYEE, only_side)], "{sides:?}");
         }
+    }
+
+    // R-181, D-57, A96, S3-D36, S3-D37: `only_side` names the one live side of a pair with a
+    // counterpart id: `Kept` for the side that keys the record (R-053, R-054, R-179), else
+    // `Other`. A pair with both sides live and a transfer without a counterpart id give none.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_names_the_only_live_side_of_a_pair() {
+        const fn a(amount: i64) -> Side {
+            ("a", amount, "X", "Y", Some("b"), None)
+        }
+        const fn b(amount: i64) -> Side {
+            ("b", amount, "Y", "X", Some("a"), None)
+        }
+        const KEPT: Option<PairSide> = Some(PairSide::Kept);
+        const OTHER: Option<PairSide> = Some(PairSide::Other);
+        // (sides in the export, deleted ids) then (record key, only side)
+        type Case<'a> = (&'a [Side], &'a [&'a str], &'a str, Option<PairSide>);
+        let cases: [Case; 15] = [
+            (&[a(-50000)], &[], "a", KEPT),
+            (&[b(50000)], &[], "a", OTHER),
+            // The negative side keys the record, whichever id it has.
+            (&[b(-50000)], &[], "b", KEPT),
+            (&[a(50000)], &[], "b", OTHER),
+            // Amount 0: the smaller id keys the record.
+            (&[a(0)], &[], "a", KEPT),
+            (&[b(0)], &[], "a", OTHER),
+            (&[a(-50000), b(50000)], &[], "a", None),
+            (&[b(50000), a(-50000)], &[], "a", None),
+            (&[a(0), b(0)], &[], "a", None),
+            (&[a(50000), b(50000)], &[], "a", None),
+            (&[a(-50000), b(50000)], &["b"], "a", KEPT),
+            (&[b(50000), a(-50000)], &["b"], "a", KEPT),
+            (&[("a", -50000, "X", "Y", None, None)], &[], "a", None),
+            (&[("b", 50000, "Y", "X", None, None)], &[], "b", None),
+            (&[("a", 0, "X", "Y", None, None)], &[], "a", None),
+        ];
+        for (sides, gone, key, only_side) in cases {
+            let out = map_sides(sides, gone, None);
+            let got: Vec<_> = out.upserts.iter().map(|r| (r.ynab_id.as_str(), r.only_side)).collect();
+            assert_eq!(got, [(key, only_side)], "{sides:?} deleted {gone:?}");
+        }
+    }
+
+    // R-181, R-051, R-060: a record that is not a transfer has no `only_side`, also with a
+    // counterpart id and no transfer account. Each record of one export has its own value.
+    #[test]
+    #[rustfmt::skip]
+    fn map_transactions_sets_only_side_for_each_record_of_an_export() {
+        let mut known = Known::default();
+        known.payees.insert("p1".to_string(), "Starting Balance".to_string());
+        let transfer = |id: &str, amount, other: &str| Transaction {
+            transfer_account_id: Some("Y".to_string()),
+            transfer_transaction_id: Some(other.to_string()),
+            ..tx(id, amount)
+        };
+        let input = vec![
+            tx("plain", -10),
+            Transaction { transfer_transaction_id: Some("gone".to_string()), ..tx("linked", -10) },
+            Transaction { payee_id: Some("p1".to_string()), ..tx("start", 10) },
+            transfer("c", -10, "d"),
+            transfer("f", 10, "e"),
+            transfer("g", -10, "h"),
+            transfer("h", 10, "g"),
+        ];
+        let out = map_transactions(&plan(vec![], input), &known);
+        let got: Vec<_> = out.upserts.iter().map(|r| (r.ynab_id.as_str(), r.only_side)).collect();
+        let want = [
+            ("plain", None),
+            ("linked", None),
+            ("start", None),
+            ("c", Some(PairSide::Kept)),
+            ("e", Some(PairSide::Other)),
+            ("g", None),
+        ];
+        assert_eq!(got, want);
     }
 
     // D-39, ST-15: the values of transactions.kind.
