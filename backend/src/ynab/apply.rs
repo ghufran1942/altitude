@@ -15,6 +15,7 @@ use crate::ynab::apply_months::{self, MonthStats};
 use crate::ynab::apply_transactions::{self, TransactionStats};
 use crate::ynab::map::ChangeSet;
 use crate::ynab::map_accounts::AccountKind;
+use crate::ynab::map_categories::EnvelopeKind;
 use crate::ynab::model::{Known, LinkKind};
 
 /// The counts of each area of one apply.
@@ -44,8 +45,8 @@ pub async fn apply(
     })
 }
 
-/// State from earlier syncs: payee names, linked subtransaction ids and linked credit accounts
-/// by name (R-066).
+/// State from earlier syncs: payee names, linked subtransaction ids, linked credit accounts by
+/// name, and the linked account of each linked payment envelope (R-066, D-55).
 pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sqlx::Error> {
     let payees: Vec<(String, String)> =
         sqlx::query_as("select ynab_id, name from ynab_payees where user_id = $1")
@@ -71,10 +72,25 @@ pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sq
     .fetch_all(&mut *conn)
     .await?;
 
+    let payment_categories: Vec<(String, String)> = sqlx::query_as(
+        "select c.ynab_id, a.ynab_id from envelopes e \
+         join ynab_links c on c.altitude_id = e.id and c.user_id = e.user_id and c.kind = $2 \
+         join ynab_links a on a.altitude_id = e.linked_account_id and a.user_id = e.user_id \
+              and a.kind = $3 \
+         where e.user_id = $1 and e.kind = $4",
+    )
+    .bind(user)
+    .bind(LinkKind::Category.as_str())
+    .bind(LinkKind::Account.as_str())
+    .bind(EnvelopeKind::Payment.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
+
     Ok(Known {
         payees: payees.into_iter().collect::<HashMap<_, _>>(),
         subtransaction_ids: subtransaction_ids.into_iter().collect::<HashSet<_>>(),
         credit_accounts: credit_accounts.into_iter().collect::<HashMap<_, _>>(),
+        payment_categories: payment_categories.into_iter().collect::<HashMap<_, _>>(),
     })
 }
 
