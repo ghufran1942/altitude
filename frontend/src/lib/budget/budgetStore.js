@@ -58,6 +58,13 @@ export async function updateCategoryGroup(id, patch) {
   return call("update category group", "PATCH", `/category-groups/${id}`, patch);
 }
 
+/* ---------------- allocations ---------------- */
+
+/** The amounts assigned to envelopes in one month. */
+export async function listAllocations(_userId, month) {
+  return (await call("load allocations", "GET", `/allocations?month=${encodeURIComponent(month)}`)) || [];
+}
+
 /* ---------------- transactions ---------------- */
 
 /**

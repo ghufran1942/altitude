@@ -122,6 +122,13 @@ export async function updateCategoryGroup(id, patch) {
   return row;
 }
 
+/* ---------------- allocations ---------------- */
+
+/** Always empty: assigned amounts come only from the YNAB sync, which offline mode does not have. */
+export async function listAllocations() {
+  return [];
+}
+
 /* ---------------- transactions ---------------- */
 
 const lastDayOf = (month) => {

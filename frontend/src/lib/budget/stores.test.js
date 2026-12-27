@@ -162,3 +162,39 @@ describe("local store: envelope group_id", () => {
     expect((await local.listEnvelopes("u")).map((e) => e.group_id)).toEqual(Array(6).fill(null));
   });
 });
+
+describe("cloud store: allocations", () => {
+  // R-131
+  it("gets the rows of one month, with the month encoded in the query", async () => {
+    const rows = [{ envelope_id: "e1", month: "2026-01", amount_cents: 2500 }];
+    request.mockResolvedValueOnce(rows).mockResolvedValueOnce([]);
+
+    expect(await cloud.listAllocations("u", "2026-01")).toEqual(rows);
+    expect(await cloud.listAllocations("u", "2026-02&x=1")).toEqual([]);
+
+    expect(sent()).toEqual([
+      ["GET", "/allocations?month=2026-01", undefined],
+      ["GET", "/allocations?month=2026-02%26x%3D1", undefined],
+    ]);
+  });
+
+  // R-131, Defaults (error and message text)
+  it("throws the server text when the request fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    request.mockRejectedValue(new Error("month must be YYYY-MM"));
+
+    await expect(cloud.listAllocations("u", "x")).rejects.toThrow(/^month must be YYYY-MM$/);
+  });
+});
+
+describe("local store: allocations", () => {
+  // R-134
+  it("returns no rows for any month and sends no request", async () => {
+    await local.createEnvelope("u", { name: "Rent" });
+
+    for (const month of ["2026-01", "1999-12", "x", ""]) {
+      expect(await local.listAllocations("u", month)).toEqual([]);
+    }
+    expect(sent()).toEqual([]);
+  });
+});
