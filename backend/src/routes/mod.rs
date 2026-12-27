@@ -36,6 +36,14 @@ pub fn router(state: AppState) -> Router {
             delete(budget::delete_account_transactions),
         )
         .route(
+            "/category-groups",
+            get(budget::list_category_groups).post(budget::create_category_group),
+        )
+        .route(
+            "/category-groups/{id}",
+            patch(budget::update_category_group),
+        )
+        .route(
             "/envelopes",
             get(budget::list_envelopes).post(budget::create_envelope),
         )
@@ -53,6 +61,7 @@ pub fn router(state: AppState) -> Router {
             "/transactions/{id}",
             patch(budget::update_transaction).delete(budget::delete_transaction),
         )
+        .route("/allocations", get(budget::list_allocations))
         .route("/budget/monthly-totals", get(budget::monthly_totals))
         .route("/budget/account-totals", get(budget::account_totals))
         .route(

@@ -1,8 +1,9 @@
-//! Budget: accounts, envelopes, transactions and the paycheck template.
+//! Budget: accounts, category groups, envelopes, transactions, allocations and
+//! the paycheck template.
 //!
 //! Every query is limited to the signed-in user (`user_id = $1`). The
 //! composite foreign keys in the schema also stop a row from pointing at
-//! another user's account or envelope: such a request gets 400.
+//! another user's account, envelope or category group: such a request gets 400.
 //!
 //! Update bodies are partial. A field that is absent keeps its value. For a
 //! column that can be null, an explicit `null` clears it.
@@ -141,6 +142,89 @@ pub async fn delete_account_transactions(
     Ok(Json(json!({ "deleted": n })))
 }
 
+/* ---------------- category groups ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct CategoryGroup {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub sort_order: i32,
+    pub archived: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct NewCategoryGroup {
+    pub name: String,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct CategoryGroupPatch {
+    pub name: Option<String>,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+}
+
+pub async fn list_category_groups(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<CategoryGroup>>> {
+    let rows = sqlx::query_as(
+        "select * from category_groups where user_id = $1 order by sort_order, created_at",
+    )
+    .bind(u.id)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_category_group(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(g): Json<NewCategoryGroup>,
+) -> ApiResult<(StatusCode, Json<CategoryGroup>)> {
+    let row = sqlx::query_as(
+        "insert into category_groups (user_id, name, sort_order, archived)
+         values ($1, $2, coalesce($3, 0), coalesce($4, false))
+         returning *",
+    )
+    .bind(u.id)
+    .bind(g.name)
+    .bind(g.sort_order)
+    .bind(g.archived)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+pub async fn update_category_group(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<CategoryGroupPatch>,
+) -> ApiResult<Json<CategoryGroup>> {
+    let row = sqlx::query_as(
+        "update category_groups set
+           name = coalesce($3, name),
+           sort_order = coalesce($4, sort_order),
+           archived = coalesce($5, archived)
+         where user_id = $1 and id = $2
+         returning *",
+    )
+    .bind(u.id)
+    .bind(id)
+    .bind(p.name)
+    .bind(p.sort_order)
+    .bind(p.archived)
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(row))
+}
+
 /* ---------------- envelopes ---------------- */
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -154,6 +238,7 @@ pub struct Envelope {
     pub sort_order: i32,
     pub archived: bool,
     pub limit_cents: Option<i64>,
+    pub group_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -166,6 +251,7 @@ pub struct NewEnvelope {
     pub sort_order: Option<i32>,
     pub archived: Option<bool>,
     pub limit_cents: Option<i64>,
+    pub group_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +266,8 @@ pub struct EnvelopePatch {
     pub archived: Option<bool>,
     #[serde(default, deserialize_with = "nullable")]
     pub limit_cents: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub group_id: Option<Option<Uuid>>,
 }
 
 pub async fn list_envelopes(
@@ -201,8 +289,8 @@ pub async fn create_envelope(
     Json(e): Json<NewEnvelope>,
 ) -> ApiResult<(StatusCode, Json<Envelope>)> {
     let row = sqlx::query_as(
-        "insert into envelopes (user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents)
-         values ($1, $2, $3, coalesce($4, 'normal'), $5, coalesce($6, 0), coalesce($7, false), $8)
+        "insert into envelopes (user_id, name, icon, kind, linked_account_id, sort_order, archived, limit_cents, group_id)
+         values ($1, $2, $3, coalesce($4, 'normal'), $5, coalesce($6, 0), coalesce($7, false), $8, $9)
          returning *",
     )
     .bind(u.id)
@@ -213,6 +301,7 @@ pub async fn create_envelope(
     .bind(e.sort_order)
     .bind(e.archived)
     .bind(e.limit_cents)
+    .bind(e.group_id)
     .fetch_one(&s.pool)
     .await?;
     Ok((StatusCode::CREATED, Json(row)))
@@ -232,7 +321,8 @@ pub async fn update_envelope(
            linked_account_id = case when $7 then $8 else linked_account_id end,
            sort_order = coalesce($9, sort_order),
            archived = coalesce($10, archived),
-           limit_cents = case when $11 then $12 else limit_cents end
+           limit_cents = case when $11 then $12 else limit_cents end,
+           group_id = case when $13 then $14 else group_id end
          where user_id = $1 and id = $2
          returning *",
     )
@@ -248,6 +338,8 @@ pub async fn update_envelope(
     .bind(p.archived)
     .bind(p.limit_cents.is_some())
     .bind(p.limit_cents.flatten())
+    .bind(p.group_id.is_some())
+    .bind(p.group_id.flatten())
     .fetch_optional(&s.pool)
     .await?
     .ok_or(ApiError::NotFound)?;
@@ -550,6 +642,50 @@ pub async fn existing_hashes(
     Ok(Json(json!({ "hashes": found })))
 }
 
+/* ---------------- allocations ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Allocation {
+    pub envelope_id: Uuid,
+    pub month: String,
+    pub amount_cents: i64,
+}
+
+#[derive(Deserialize)]
+pub struct AllocationFilter {
+    pub month: Option<String>,
+}
+
+/// Refuse a month that is not exactly `YYYY-MM`. `month_range` alone also
+/// takes a padded or signed month such as `2026- 3` or `+2026-3`.
+fn check_month(month: &str) -> ApiResult<()> {
+    let (start, _) = month_range(month)?;
+    if start.format("%Y-%m").to_string() != month {
+        return Err(ApiError::BadRequest("month must be YYYY-MM".into()));
+    }
+    Ok(())
+}
+
+/// The allocations of one month, `month=YYYY-MM`.
+pub async fn list_allocations(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Query(f): Query<AllocationFilter>,
+) -> ApiResult<Json<Vec<Allocation>>> {
+    let month = f.month.unwrap_or_default();
+    check_month(&month)?;
+    let rows = sqlx::query_as(
+        "select envelope_id, month, amount_cents from allocations
+         where user_id = $1 and month = $2
+         order by envelope_id",
+    )
+    .bind(u.id)
+    .bind(month)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
 /* ---------------- totals ---------------- */
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -667,6 +803,18 @@ mod tests {
         assert!(month_range("2026-1").is_err());
         assert!(month_range("2026-13").is_err());
         assert!(month_range("abcd-ef").is_err());
+    }
+
+    #[test]
+    fn check_month_refuses_what_month_range_lets_through() {
+        assert!(check_month("2026-03").is_ok());
+        for month in ["2026- 3", " 2026-3", "+2026-3"] {
+            assert!(month_range(month).is_ok(), "{month:?}");
+            let refused = check_month(month).unwrap_err();
+            assert_eq!(refused.to_string(), "month must be YYYY-MM", "{month:?}");
+        }
+        assert!(check_month("").is_err());
+        assert!(check_month("2026-13").is_err());
     }
 
     #[test]
