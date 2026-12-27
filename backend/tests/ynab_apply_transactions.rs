@@ -1,4 +1,4 @@
-//! Transaction and payee apply (R-073, R-074, R-075, R-080, R-150, R-159).
+//! Transaction and payee apply (R-073, R-074, R-075, R-077, R-080, R-150, R-159, R-188, R-190).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -369,4 +369,161 @@ async fn only_rows_linked_by_the_user_are_changed() {
 fn absent_record_counters_read_as_zero() {
     let stats: TransactionStats = serde_json::from_str("{}").unwrap();
     assert_eq!((stats.upserted, stats.skipped), (0, 0));
+    assert_eq!(stats.deleted, 0);
+}
+
+/// A row of the user with a transaction link per id and one split part per entry of `parts`,
+/// linked when the entry names an id. Returns the row id, then the part ids.
+async fn linked_row(
+    pool: &PgPool,
+    user: Uuid,
+    account: Uuid,
+    ids: &[&str],
+    parts: &[Option<&str>],
+) -> Vec<Uuid> {
+    let mut conn = pool.acquire().await.unwrap();
+    let row: Uuid = sqlx::query_scalar(
+        "insert into transactions (user_id, account_id, date, amount_cents) \
+         values ($1, $2, '2026-03-05', -1250) returning id",
+    )
+    .bind(user)
+    .bind(account)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    for id in ids {
+        link_set(&mut conn, user, LinkKind::Transaction, id, row, None)
+            .await
+            .unwrap();
+    }
+    let mut made = vec![row];
+    for ynab_id in parts {
+        let part: Uuid = sqlx::query_scalar(
+            "insert into transaction_splits (user_id, transaction_id, amount_cents) \
+             values ($1, $2, -625) returning id",
+        )
+        .bind(user)
+        .bind(row)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        if let Some(id) = ynab_id {
+            link_set(&mut conn, user, LinkKind::Subtransaction, id, part, None)
+                .await
+                .unwrap();
+        }
+        made.push(part);
+    }
+    made
+}
+
+/// Every row of every user in the tables that a transaction delete could touch.
+async fn everything(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "select 'transaction ' || t::text from transactions t \
+         union all select 'part ' || s::text from transaction_splits s \
+         union all select 'link ' || k::text from ynab_links k \
+         union all select 'account ' || a::text from accounts a \
+         union all select 'envelope ' || e::text from envelopes e \
+         union all select 'allocation ' || l::text from allocations l \
+         union all select 'payee ' || p::text from ynab_payees p order by 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn deletes(ids: &[&str]) -> TransactionChanges {
+    TransactionChanges {
+        deletes: ids.iter().map(|id| id.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+// R-077, R-190, R-073, D-54, A95, ST-25: a delete of a transaction id removes its row, every
+// transaction link of the row, its parts and their links, and counts the rows that existed.
+// Every other row stays: manual, linked, of another user, and links of other kinds.
+#[tokio::test]
+async fn deletes_remove_only_the_linked_row_its_parts_and_their_links() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    // Links of another kind with the id of a deleted transaction.
+    named(&pool, user, LinkKind::Account, "t1").await;
+    named(&pool, user, LinkKind::Category, "b").await;
+    let parts = [Some("s1"), Some("s2"), None];
+    linked_row(&pool, other, theirs, &["a", "b"], &[]).await;
+    linked_row(&pool, other, theirs, &["t1"], &parts).await;
+    linked_row(&pool, user, account, &[], &[None]).await;
+    linked_row(&pool, user, account, &["t5"], &[Some("s9"), None]).await;
+    let pair = linked_row(&pool, user, account, &["a", "b"], &[]).await;
+    let second = linked_row(&pool, user, account, &["c", "d"], &[]).await;
+    let split = linked_row(&pool, user, account, &["t1"], &parts).await;
+    let lost = linked_row(&pool, user, account, &["t7"], &[]).await;
+    sqlx::query("delete from transactions where id = $1")
+        .bind(lost[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The delete ids, the count, and the row and part ids whose lines must disappear.
+    type Case<'a> = (&'a [&'a str], u32, Vec<Uuid>);
+    let cases: [Case; 5] = [
+        (&["t404", "s9"], 0, vec![]),
+        (&["b"], 1, pair),
+        (&["b", "a"], 0, vec![]),
+        (&["c", "d", "t1"], 2, [second, split].concat()),
+        (&["t7"], 0, lost),
+    ];
+    for (ids, count, gone) in cases {
+        let mut expected = everything(&pool).await;
+        expected.retain(|line| !gone.iter().any(|id| line.contains(&id.to_string())));
+        let stats = run(&pool, user, &deletes(ids)).await;
+        assert_eq!(stats.deleted, count, "deletes {ids:?}");
+        assert_eq!(everything(&pool).await, expected, "deletes {ids:?}");
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-188, D-54, A95: the deletes apply before the upserts, so a delete of one side of a pair
+// leaves the row that the upsert of the other side writes in the same change set.
+#[tokio::test]
+async fn deletes_apply_before_upserts() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    linked_row(&pool, user, account, &["a", "b"], &[]).await;
+    linked_row(&pool, user, account, &["u"], &[]).await;
+
+    let live = TransactionRecord {
+        other_ynab_id: Some("b".into()),
+        amount_cents: -900,
+        ..record("a", "a1")
+    };
+    let changes = TransactionChanges {
+        upserts: vec![live, record("t1", "a1")],
+        ..deletes(&["b", "u"])
+    };
+    let stats = run(&pool, user, &changes).await;
+    assert_eq!((stats.upserted, stats.deleted), (2, 2));
+
+    let a = linked(&pool, user, "a").await;
+    let t1 = linked(&pool, user, "t1").await;
+    assert_eq!(a.1["amount_cents"], -900);
+    let mut rows: Vec<Uuid> = sqlx::query_scalar("select id from transactions order by id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mut expected = vec![a.0, t1.0];
+    expected.sort();
+    assert_eq!(rows, expected);
+    // No transaction link names a deleted row.
+    rows = sqlx::query_scalar(
+        "select distinct altitude_id from ynab_links where kind = 'transaction' order by 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, expected);
+    guard.drop_db(pool).await;
 }

@@ -17,6 +17,9 @@ pub struct TransactionStats {
     pub upserted: u32,
     /// Transaction records not written because their account has no link (R-075, D-33).
     pub skipped: u32,
+    /// Transaction rows removed; a delete without a link or whose row is gone is not counted
+    /// (R-190).
+    pub deleted: u32,
     /// Payee records written, changed or not.
     pub payees_upserted: u32,
     /// Payee rows removed; a delete of an unknown payee is not counted.
@@ -31,7 +34,9 @@ struct LinkedIds {
 }
 
 /// Writes the payee records to the `ynab_payees` cache and removes the deleted ones (R-080, D-3,
-/// D-32), then inserts or updates each transaction record through its link (R-074, D-19).
+/// D-32), then applies the transaction deletes (R-077), then inserts or updates each transaction
+/// record through its link (R-074, D-19). The deletes come first, so that a delete of one side of
+/// a pair does not remove the row of the live side (R-188, D-54).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
@@ -60,6 +65,14 @@ pub async fn apply(
             stats.payees_deleted += 1;
         }
     }
+    for ynab_id in &changes.deletes {
+        let linked = link_get(&mut *conn, user, LinkKind::Transaction, ynab_id).await?;
+        if let Some(id) = linked {
+            if delete(&mut *conn, user, id).await? {
+                stats.deleted += 1;
+            }
+        }
+    }
     for record in &changes.upserts {
         match linked_ids(&mut *conn, user, record).await? {
             Some(ids) => {
@@ -70,6 +83,33 @@ pub async fn apply(
         }
     }
     Ok(stats)
+}
+
+/// Deletes a linked row with its parts, the links of its parts and all its transaction links
+/// (R-077, D-54); `false` when the row no longer exists. The part links go first, because the
+/// parts that name them go with the row (`on delete cascade`).
+async fn delete(conn: &mut PgConnection, user: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "delete from ynab_links where user_id = $1 and kind = $2 and altitude_id in \
+         (select id from transaction_splits where user_id = $1 and transaction_id = $3)",
+    )
+    .bind(user)
+    .bind(LinkKind::Subtransaction.as_str())
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    let result = sqlx::query("delete from transactions where user_id = $1 and id = $2")
+        .bind(user)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("delete from ynab_links where user_id = $1 and kind = $2 and altitude_id = $3")
+        .bind(user)
+        .bind(LinkKind::Transaction.as_str())
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Resolves the ids of a record; `None` when its account has no link (R-075). A transfer account
