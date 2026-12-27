@@ -1,9 +1,10 @@
 #!/bin/bash
 # Apply database/migrations/ to a new empty database in the sandbox and run
-# database/tests/. Starts the sandbox if it is not running.
+# database/tests/. Starts the sandbox if it is not running. Tests run.sh first.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
+"$root/sandbox/run-test.sh"
 "$root/sandbox/run.sh" >/dev/null
 
 db="schema_test_$$"
