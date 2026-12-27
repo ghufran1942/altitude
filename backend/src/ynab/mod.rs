@@ -1,4 +1,4 @@
-//! YNAB sync: wire types, client, mapping and apply.
+//! YNAB sync: wire types, client, mapping, apply and scheduler.
 
 pub mod apply;
 pub mod apply_accounts;
@@ -13,5 +13,6 @@ pub mod map_months;
 pub mod map_transactions;
 pub mod model;
 pub mod money;
+pub mod scheduler;
 pub mod sync;
 pub mod wire;
