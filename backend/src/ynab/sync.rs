@@ -1,5 +1,7 @@
 //! One sync run: its errors, its report and the stored status.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::types::Json;
@@ -10,8 +12,9 @@ use crate::config::YnabConfig;
 use crate::ynab::apply::{self, ApplyStats};
 use crate::ynab::client::{YnabClient, YnabError};
 use crate::ynab::map::map_plan;
-use crate::ynab::model::{MapError, SyncMode};
-use crate::ynab::wire::PlanSummary;
+use crate::ynab::map_accounts::AccountRecord;
+use crate::ynab::model::{LinkKind, MapError, SyncMode};
+use crate::ynab::wire::{Account, PlanSummary};
 
 /// A failed sync run. The texts of `Busy`, `PlanChanged`, `Standby` and
 /// `FirstSyncRequired` are the R-104 and R-107 response texts.
@@ -132,8 +135,8 @@ fn whole_micros(instant: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// The steps of one run after `started_at`, all in one transaction that is rolled back when a
-/// step fails: standby check (R-087), user lock (R-086), plan check, fetch, map, apply and the
-/// stored outcome, in the D-8 and D-9 order.
+/// step fails: standby check (R-087), user lock (R-086), plan check, fetch, map, apply,
+/// balance check (R-090) and the stored outcome, in the D-8 and D-9 order.
 async fn sync_once(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -185,6 +188,14 @@ async fn sync_once(
         let stats = apply::apply(&mut tx, user, &changes)
             .await
             .map_err(SyncError::Db)?;
+        let balance_differences = balance_differences(
+            &mut tx,
+            user,
+            &export.plan.accounts,
+            &changes.accounts.records,
+        )
+        .await
+        .map_err(SyncError::Db)?;
         let report = SyncReport {
             mode,
             plan_id: changes.plan_id.clone(),
@@ -192,7 +203,7 @@ async fn sync_once(
             server_knowledge: changes.server_knowledge,
             stats,
             rounded_amounts: changes.rounded(),
-            balance_differences: Vec::new(),
+            balance_differences,
         };
         let finished_at = whole_micros(Utc::now());
         store_ok(&mut tx, user, &report, started_at, finished_at)
@@ -295,6 +306,58 @@ async fn delta_start(
         }),
         _ => Ok((stored, Some(knowledge))),
     }
+}
+
+/// The accounts of the export whose Altitude balance differs from the YNAB balance, sorted by
+/// name, then id (R-090, A20, D-28). Deleted accounts are left out; closed ones are compared.
+/// Runs after the apply, which links every account of the export.
+async fn balance_differences(
+    conn: &mut PgConnection,
+    user: Uuid,
+    exported: &[Account],
+    records: &[AccountRecord],
+) -> Result<Vec<BalanceDifference>, sqlx::Error> {
+    // A record does not tell a deleted account from a closed one; the export does.
+    let deleted: HashSet<&str> = exported
+        .iter()
+        .filter(|account| account.deleted)
+        .map(|account| account.id.as_str())
+        .collect();
+    let ynab_balances: HashMap<&str, i64> = records
+        .iter()
+        .filter(|record| !deleted.contains(record.ynab_id.as_str()))
+        .map(|record| (record.ynab_id.as_str(), record.ynab_balance_cents))
+        .collect();
+
+    // An account without rows has no total: its balance is 0.
+    let linked: Vec<(String, Uuid, String, i64)> = sqlx::query_as(
+        "select l.ynab_id, a.id, a.name, coalesce(t.total_cents, 0) \
+         from ynab_links l \
+         join accounts a on a.id = l.altitude_id and a.user_id = l.user_id \
+         left join budget_account_totals($1) t on t.account_id = a.id \
+         where l.user_id = $1 and l.kind = $2",
+    )
+    .bind(user)
+    .bind(LinkKind::Account.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut differences: Vec<BalanceDifference> = linked
+        .into_iter()
+        .filter_map(|(ynab_id, account_id, name, altitude_cents)| {
+            // A linked account that this export does not hold is not compared (D-28).
+            let ynab_cents = *ynab_balances.get(ynab_id.as_str())?;
+            Some(BalanceDifference {
+                account_id,
+                name,
+                altitude_cents,
+                ynab_cents,
+            })
+        })
+        .filter(|difference| difference.altitude_cents != difference.ynab_cents)
+        .collect();
+    differences.sort_by(|a, b| (&a.name, a.account_id).cmp(&(&b.name, b.account_id)));
+    Ok(differences)
 }
 
 /// Stores plan, knowledge and the ok outcome of a run in `ynab_sync_state` (R-092, D-4).
