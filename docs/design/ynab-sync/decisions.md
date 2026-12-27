@@ -355,3 +355,35 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (20 lines
 **Rejected:** a retry around `migrate`, because it does not cover the statements after it.
 
 **Dropped, no effect for the user:** the pattern in the group test of `stores.test.js`; the wrong comment in `map_transactions.rs:1013`; the test of typed text after a removal in `SplitEditor`.
+
+## Addendum 2026-12-27: sixth gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (18 lines from the chains apply-transactions, split-api, budget-ui, sandbox-wait and card-payments). No question for the human was open.
+
+**Faults, cured by new steps:** in `BudgetView` a late answer for one month can show its rows under another month, and the error screen stays after a successful `Try again` or sync. Both are older than this design; a sync makes them more likely. Chain `month-view` (F25, F26) cures them.
+
+**Tests added:** two updates of one split row at the same time (B10, chain `split-lock`); a transfer whose row is linked only to the other id (S05, in the fix round of apply-transactions); the links of parts that are gone stay (S34).
+
+**Assumptions**
+
+- A145. `payees_deleted` counts only payees that were in the cache. `payees_upserted` counts every payee record, changed or not (R-080).
+- A146. A blank name for a new group does nothing. The group choice offers the active groups and the present group of the envelope, also when that one is archived (R-141).
+- A147. A refused envelope save shows the error toast, and the unsaved value stays on screen until the next reload. The form rarely sends a value that the server refuses, so the usual cause is a lost connection, and a reload would fail too. A real undo needs a history per field, because the name is saved at each key press.
+- A148. If an account or envelope was deleted by direct SQL and its link stayed, a run that uses the link fails, changes nothing and stores the error. `Replace everything` cures it. No API route deletes accounts or envelopes (R-074, R-075).
+- A149. For a reference of 0 or less with spending, the bar is empty and `over` shows spent minus reference. The labels `assigned` and `avg` stay muted (R-142).
+- A150. A delete of one side of a transfer removes all links of its row, also when the row is already gone. A later record of the other side makes a new row (R-077, R-190).
+- A151. If another process removes the new container before its start, `run.sh` waits for the next one. With none, it ends with exit 1 after 30 s (extends A127; R-206).
+- A152. PATCH on an unknown transaction, or on one of another user, answers 404 before the `splits` are checked. A body that axum cannot read still gets 422 (R-122, R-123).
+- A153. The link of a part stays when the row or the part is deleted or replaced outside the sync. It only tells the mapping that this YNAB id is a split part, and that stays true, so a later delta with only the other side of the part adds no row. Without the link that delta would add a second row, and the money would count twice on the account of the split (D-72).
+- A154. When the own id of a transfer has no row and the other id has one, that row is kept and updated; S05 tests it. When the other id of a transfer had its own row with parts, that row goes with its parts and their links. When a pair becomes two plain transactions, the first in export order keeps the old row; its values are overwritten (R-076, R-189).
+- A155. The setup screen offers the sync with a button `Sync with YNAB`. It opens the panel in the existing modal with `Close` (R-139).
+- A156. Exception to R-191, accepted: a transfer side is alone, its amount is above 0, its counterpart is in the export with `deleted=true` and an amount of 0 or more, and the live side has the smaller id. The record is then written from the other account, and the envelope rule reads the on-budget flag of that account. Only the envelope of an existing row can be wrong; account, amount and date are right.
+  - It needs a live transfer that names a deleted transaction as its other side, and a row that is not linked to that transaction; else the delete removes the row first (D-54) and the new row takes the category.
+  - S3-D37 defines the field as the transaction on the other side of the transfer. The digest does not state the amount of a deleted transaction, so an amount of 0 is possible, but that alone does not cause the case: when YNAB sends both sides as deleted, both give a delete. No digest item shows that real data has the case, and none excludes it.
+  - The next change of the live side, in an export without the deleted one, or a replace sets the envelope right. A field for the account of the side in `TransactionRecord` is not planned.
+- A157. If the account of the only live side has no link, the envelope stays. A new link takes the payee id that the links of the row already hold (R-191, R-192).
+- A158. Known limit, found in this revision: the mapping knows only parts that were stored. A YNAB starting-balance transaction that is split and has a transfer part is stored without its parts (D-58). A later delta with only the other side of that part then adds a transfer row, and that amount counts twice on the account of the split. Accepted as very rare. D-58 states how the user notices it.
+
+**Rejected:** deleting the links of parts that are gone (A153); a reload after a refused envelope save (A147).
+
+**Dropped:** the test comment in `map_categories.rs` that cites R-046, because it has no effect for the user and its chain is built. A text in `splits` of `POST /api/transactions` was already answered by A123 (422 with the text of axum).
