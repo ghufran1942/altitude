@@ -7,18 +7,25 @@
    reimplemented here over the whole local ledger. That is fine at local
    volumes; the cloud path keeps them server-side for a reason. */
 
+import { expandSplits, splitError } from "./splits.js";
+
 const LOCAL_KEY = "altitude-budget-v1";
 
-const EMPTY = { accounts: [], envelopes: [], transactions: [], paycheck: null };
+/* New arrays on each call: callers push into them, so they must not be shared. */
+const emptyDb = () => ({
+  accounts: [], envelopes: [], category_groups: [], transactions: [], paycheck: null,
+});
 
 function read() {
   try {
     const raw = localStorage.getItem(LOCAL_KEY);
-    if (!raw) return { ...EMPTY };
-    const db = JSON.parse(raw);
-    return { ...EMPTY, ...db };
+    if (!raw) return emptyDb();
+    const db = { ...emptyDb(), ...JSON.parse(raw) };
+    // Rows saved before split parts existed have no `splits`.
+    db.transactions = db.transactions.map((t) => ({ splits: [], ...t }));
+    return db;
   } catch {
-    return { ...EMPTY };
+    return emptyDb();
   }
 }
 
@@ -78,7 +85,7 @@ export async function createEnvelope(userId, envelope) {
   const db = read();
   const row = {
     id: uid(), name: "", icon: null, kind: "normal", linked_account_id: null,
-    archived: false, sort_order: 0, limit_cents: null, ...envelope, created_at: now(),
+    archived: false, sort_order: 0, limit_cents: null, group_id: null, ...envelope, created_at: now(),
   };
   db.envelopes.push(row);
   write(db);
@@ -92,6 +99,38 @@ export async function updateEnvelope(id, patch) {
   Object.assign(row, patch);
   write(db);
   return row;
+}
+
+/* ---------------- category groups ---------------- */
+
+export async function listCategoryGroups() {
+  return read().category_groups.slice().sort(bySort);
+}
+
+export async function createCategoryGroup(userId, group) {
+  const db = read();
+  const row = {
+    id: uid(), name: "", sort_order: 0, archived: false, ...group, created_at: now(),
+  };
+  db.category_groups.push(row);
+  write(db);
+  return row;
+}
+
+export async function updateCategoryGroup(id, patch) {
+  const db = read();
+  const row = db.category_groups.find((g) => g.id === id);
+  if (!row) throw new Error("Category group not found.");
+  Object.assign(row, patch);
+  write(db);
+  return row;
+}
+
+/* ---------------- allocations ---------------- */
+
+/** Always empty: assigned amounts come only from the YNAB sync, which offline mode does not have. */
+export async function listAllocations() {
+  return [];
 }
 
 /* ---------------- transactions ---------------- */
@@ -115,10 +154,13 @@ export async function listStarting() {
   return read().transactions.filter((t) => t.kind === "starting");
 }
 
-/** Same grouping as budget_monthly_totals(): normal rows, by envelope and month. */
+/**
+ * Same grouping as budget_monthly_totals(): normal rows, by envelope and month.
+ * A split row counts by its parts; a part that is a transfer is left out.
+ */
 export async function monthlyTotals() {
   const totals = new Map();
-  read().transactions.forEach((t) => {
+  expandSplits(read().transactions).forEach((t) => {
     if (t.kind !== "normal") return;
     const key = `${t.envelope_id}|${t.date.slice(0, 7)}`;
     totals.set(key, (totals.get(key) || 0) + t.amount_cents);
@@ -137,7 +179,8 @@ export async function monthlyTotals() {
 /**
  * Same grouping as budget_account_totals(): every row, by account — counting
  * both ends of a transfer, since a transfer is one row and the receiving
- * account only appears on it as transfer_account_id.
+ * account only appears on it as transfer_account_id. A split row counts its
+ * own amount on its account, and each transfer part on the receiving account.
  */
 export async function accountTotals() {
   const totals = new Map();
@@ -145,16 +188,50 @@ export async function accountTotals() {
   read().transactions.forEach((t) => {
     bump(t.account_id, t.amount_cents);
     if (t.kind === "transfer") bump(t.transfer_account_id, -t.amount_cents);
+    t.splits.forEach((part) => bump(part.transfer_account_id, -part.amount_cents));
   });
   return [...totals.entries()].map(([account_id, total_cents]) => ({ account_id, total_cents }));
+}
+
+/** The parts as stored: new ids, in input order. `[]`, null and undefined mean not split. */
+const newParts = (splits) => (splits ?? []).map((part, i) => ({
+  id: uid(),
+  amount_cents: part.amount_cents,
+  envelope_id: part.envelope_id ?? null,
+  transfer_account_id: part.transfer_account_id ?? null,
+  payee: part.payee ?? null,
+  note: part.note ?? null,
+  sort_order: i,
+}));
+
+/** The reason the server refuses this split row, or null. The first that applies, in the server's order. */
+function splitRowError(row) {
+  const partsError = splitError(row.amount_cents, row.splits);
+  if (partsError) return partsError;
+  if (row.envelope_id) return "a split transaction cannot have an envelope";
+  if (row.transfer_account_id) return "a split transaction cannot be a transfer";
+  if (row.kind !== "normal") return "a split transaction must be kind normal";
+  return null;
+}
+
+/* An update that sets none of these is not checked, as on the server: the parts
+   of a stored row may no longer add up, and its note must stay editable. */
+const SPLIT_CHECK_FIELDS = ["splits", "amount_cents", "envelope_id", "transfer_account_id", "kind"];
+
+/** Throws when the row has parts that the server would refuse. */
+function checkSplitRow(row) {
+  const error = row.splits.length ? splitRowError(row) : null;
+  if (error) throw new Error(error);
 }
 
 export async function createTransaction(userId, tx) {
   const db = read();
   const row = {
     id: uid(), envelope_id: null, transfer_account_id: null, payee: null, note: null,
-    kind: "normal", cleared: false, import_hash: null, ...tx, created_at: now(),
+    kind: "normal", cleared: false, import_hash: null, ...tx,
+    splits: newParts(tx.splits), created_at: now(),
   };
+  checkSplitRow(row);
   db.transactions.push(row);
   write(db);
   return row;
@@ -164,7 +241,11 @@ export async function updateTransaction(id, patch) {
   const db = read();
   const row = db.transactions.find((t) => t.id === id);
   if (!row) throw new Error("Transaction not found.");
-  Object.assign(row, patch);
+  const { splits, ...fields } = patch;
+  Object.assign(row, fields);
+  // An absent `splits` keeps the parts; `[]` or null removes them.
+  if (splits !== undefined) row.splits = newParts(splits);
+  if (SPLIT_CHECK_FIELDS.some((field) => patch[field] !== undefined)) checkSplitRow(row);
   write(db);
   return row;
 }
@@ -185,7 +266,8 @@ export async function importTransactions(userId, rows) {
     if (r.import_hash) seen.add(r.import_hash);
     db.transactions.push({
       id: uid(), envelope_id: null, transfer_account_id: null, payee: null, note: null,
-      kind: "normal", cleared: false, import_hash: null, ...r, created_at: now(),
+      kind: "normal", cleared: false, import_hash: null, ...r,
+      splits: [], created_at: now(), // as on the server, an import row has no parts
     });
     inserted++;
   });
@@ -323,7 +405,7 @@ export async function seedSampleBudget(userId, { months = 4, seed = 20260811 } =
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   };
 
-  const db = { ...EMPTY };
+  const db = emptyDb();
   let seq = 0;
   const stamp = () => new Date(Date.now() + seq++).toISOString();
 
@@ -334,7 +416,7 @@ export async function seedSampleBudget(userId, { months = 4, seed = 20260811 } =
   const envelopes = STARTER_ENVELOPES.map((e, i) => ({
     id: uid(), ...e, kind: "normal", linked_account_id: null,
     archived: false, sort_order: i, limit_cents: SAMPLE_LIMITS[e.name] ?? null,
-    created_at: stamp(),
+    group_id: null, created_at: stamp(),
   }));
   db.accounts = accounts;
   db.envelopes = envelopes;
