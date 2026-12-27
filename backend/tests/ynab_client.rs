@@ -159,7 +159,7 @@ async fn get_plan_sends_one_request_when_the_server_answers_a_redirect() {
         assert_eq!(fake.requests().len(), 1, "status {code}");
         let err = result.unwrap_err();
         assert!(
-            matches!(err, YnabError::Http { status } if status == code),
+            matches!(err, YnabError::Http { status, .. } if status == code),
             "status {code}: got {err:?}"
         );
     }

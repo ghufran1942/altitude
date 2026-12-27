@@ -441,14 +441,16 @@ async fn snapshot(pool: &PgPool) -> serde_json::Value {
 #[tokio::test]
 async fn ynab_failure_keeps_data_and_stores_error() {
     let (pool, guard, user) = setup().await;
-    let denied = FakeYnab::start(401, r#"{"error":{"id":"401","name":"not_authorized"}}"#).await;
+    let body = r#"{"error":{"id":"401","name":"not_authorized","detail":"x"}}"#;
+    let denied = FakeYnab::start(401, body).await;
+    let expected = "YNAB HTTP 401 (401 not_authorized): token invalid or revoked";
     let config = cfg(&denied, Some(PLAN));
     run_sync(&pool, &config, user, SyncMode::Replace)
         .await
         .unwrap_err();
     let first = state(&pool, user).await;
     assert_eq!((first.2, first.3.as_deref()), (None, Some("error")));
-    assert!(first.4.unwrap().starts_with("YNAB HTTP 401"));
+    assert_eq!(first.4.as_deref(), Some(expected));
     assert_eq!((first.5, first.6), (false, true));
 
     let fake = FakeYnab::start(200, FIXTURE).await;
@@ -473,7 +475,7 @@ async fn ynab_failure_keeps_data_and_stores_error() {
     );
     assert_eq!((s.2, s.3.as_deref()), (Some(42), Some("error")));
     let text = s.4.unwrap();
-    assert!(text.starts_with("YNAB HTTP 401"), "{text}");
+    assert_eq!(text, expected);
     assert_eq!(text, err.to_string());
     assert_eq!((s.5, s.6), (false, true));
     let started_later: bool =
