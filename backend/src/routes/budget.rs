@@ -446,7 +446,8 @@ pub struct TransactionPatch {
 /// * `month=YYYY-MM`: the transactions in that month, newest first.
 /// * `kind=starting`: every starting-balance row.
 /// * `account_id=<uuid>&through=YYYY-MM-DD`: every row that moves the
-///   account on or before the date, both ends of a transfer included.
+///   account on or before the date, both ends of a transfer included, also
+///   when the transfer is one part of a split row.
 #[derive(Deserialize)]
 pub struct TransactionFilter {
     pub month: Option<String>,
@@ -511,7 +512,12 @@ pub async fn list_transactions(
             let sql = format!(
                 "select {TRANSACTION_COLUMNS} from transactions
                  where user_id = $1 and date <= $3
-                   and (account_id = $2 or transfer_account_id = $2)"
+                   and (account_id = $2 or transfer_account_id = $2
+                        or exists (
+                          select 1 from transaction_splits p
+                          where p.user_id = $1
+                            and p.transaction_id = transactions.id
+                            and p.transfer_account_id = $2))"
             );
             sqlx::query_as(&sql)
                 .bind(u.id)

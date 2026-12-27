@@ -865,3 +865,70 @@ async fn a_split_row_that_lost_a_part_refuses_only_checked_updates() {
     assert_eq!(counts(&app).await, (2, 2));
     app.cleanup().await;
 }
+
+fn by_id(mut rows: Vec<Value>) -> Vec<Value> {
+    rows.sort_by_key(|r| r["id"].to_string());
+    rows
+}
+
+// R-211 (D-63, D-14, A110): the history of an account through a date also has
+// each split row of the caller with a part that is a transfer to the account,
+// once and with all its parts. The order of the rows is not fixed.
+#[tokio::test]
+async fn account_history_has_split_rows_with_a_transfer_part_to_the_account() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let other = user(&app, "b@example.com").await;
+    let x = id_of(&app, &t, "/api/accounts", "Main").await;
+    let y = id_of(&app, &t, "/api/accounts", "Savings").await;
+    let z = id_of(&app, &t, "/api/accounts", "Cash").await;
+    let e1 = id_of(&app, &t, "/api/envelopes", "Food").await;
+    let their_x = id_of(&app, &other, "/api/accounts", "Theirs").await;
+    let their_y = id_of(&app, &other, "/api/accounts", "Theirs too").await;
+
+    let dated = |account: &Value, fields: Value| {
+        let mut body = split_body(account, Value::Null);
+        body["date"] = json!("2026-03-10");
+        let fields = fields.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        body
+    };
+    let to = |account: &Value, amount: i64| json!({"amount_cents": amount, "transfer_account_id": account});
+    let food = json!({"amount_cents": -7000, "envelope_id": e1});
+
+    let one = json!({"splits": [food, to(&y, -3000)]});
+    let one = create(&app, &t, TX, dated(&x, one)).await;
+    let two = json!({"splits": [to(&y, -6000), to(&y, -4000)]});
+    let two = create(&app, &t, TX, dated(&x, two)).await;
+    let elsewhere = json!({"splits": parts_of(&[-7000, -3000])});
+    let elsewhere = create(&app, &t, TX, dated(&x, elsewhere)).await;
+    let whole = json!({"kind": "transfer", "transfer_account_id": y});
+    let whole = create(&app, &t, TX, dated(&x, whole)).await;
+    let on_y = create(&app, &t, TX, dated(&y, json!({}))).await;
+    let theirs = json!({"splits": [to(&their_y, -7000), to(&their_y, -3000)]});
+    let theirs = create(&app, &other, TX, dated(&their_x, theirs)).await;
+    assert_eq!(one["splits"].as_array().unwrap().len(), 2, "{one}");
+
+    let through = |account: &Value, day: &str| {
+        let account = account.as_str().unwrap();
+        format!("account_id={account}&through={day}")
+    };
+    let of_y = [&one, &two, &whole, &on_y];
+    let of_x = [&one, &two, &elsewhere, &whole];
+    for (token, account, day, expected) in [
+        (&t, &y, "2026-03-10", of_y.as_slice()),
+        (&t, &y, "2026-03-31", of_y.as_slice()),
+        (&t, &y, "2026-03-09", &[]),
+        (&t, &x, "2026-03-10", of_x.as_slice()),
+        (&t, &z, "2026-03-10", &[]),
+        (&t, &their_y, "2026-03-10", &[]),
+        (&other, &y, "2026-03-10", &[]),
+        (&other, &their_y, "2026-03-10", &[&theirs]),
+    ] {
+        let query = through(account, day);
+        let rows = by_id(list(&app, token, &query).await);
+        let expected = by_id(expected.iter().map(|&r| r.clone()).collect());
+        assert_eq!(rows, expected, "{query}");
+    }
+    app.cleanup().await;
+}
