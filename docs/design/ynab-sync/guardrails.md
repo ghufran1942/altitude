@@ -33,6 +33,7 @@ Tiers: T0 each step (`CHECK_T0`, `T0_BUDGET` 120 s); T1 chain tip, merge, landin
 | G-27 | ST-31: no database text in a client answer on any route | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (tests written by the steps that have R-103, R-107 and R-160) | yes |
 | G-28 | NFR R-202: `App.test.jsx` run time at least 10 % lower after F19 | T1 | Figures before and after in the commit message of F19 (ST-19), checked in the chain review; no timed check, because the run time depends on machine load | yes |
 | G-29 | R-208, R-209, R-218, ST-39 exception: the test helper tries only a lost database connection again, at most 5 more times, and only at the connect; all 4 connections of a test pool are open at the start | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (test `backend/tests/common_connect.rs`, written by steps T02 and T04) | yes |
+| G-30 | R-222, R-223, D-72: no amount counts twice because two updates of a split row overlap or because the link of a gone part is deleted | T0 | `cargo test --locked` in `CHECK_T0` and `CHECK_T1` (tests in `backend/tests/budget_splits.rs` and `backend/tests/ynab_apply_transactions.rs`, written by steps B10 and S34) | yes |
 
 ## Guardrail steps
 
