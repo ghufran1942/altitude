@@ -44,6 +44,20 @@ export async function updateEnvelope(id, patch) {
   return call("update envelope", "PATCH", `/envelopes/${id}`, patch);
 }
 
+/* ---------------- category groups ---------------- */
+
+export async function listCategoryGroups(_userId) {
+  return (await call("load category groups", "GET", "/category-groups")) || [];
+}
+
+export async function createCategoryGroup(_userId, group) {
+  return call("create category group", "POST", "/category-groups", group);
+}
+
+export async function updateCategoryGroup(id, patch) {
+  return call("update category group", "PATCH", `/category-groups/${id}`, patch);
+}
+
 /* ---------------- transactions ---------------- */
 
 /**
