@@ -293,3 +293,38 @@ As built, to be stated in the requirements
 - A107. The rare lost sandbox connection gets no design change (A64). Reopen it after two failures in a row.
 - A108. M12 is reworded instead of adding steps to `transfer-sides` for the same work: it gives the delete of A97 and does not count split sums (A99).
 - A109. S11 corrects the two comments that R06 made false (`backend/src/routes/sync.rs`, `backend/tests/sync_api.rs`); `sync-control` goes after `error-text`.
+
+## Addendum 2026-12-27: fourth gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (30 lines from waves 3 and 4) and two faults found by reading the design against the built code. No question for the human was open: the points that a user can see follow from earlier answers.
+
+**Two faults**
+
+- CSV import: the account history (`GET /api/transactions?account_id&through` and the local `accountRowsThrough`) and `balanceDelta` leave out a split part that is a transfer to the asked account, but `budget_account_totals` counts it. The import then sets a wrong starting balance.
+- Edited splits: an update with `splits` gives every part a new id, and F21 as planned sends `splits` on every save. The YNAB links of the parts are then lost, and the next YNAB change of the row adds its parts beside the old ones, so envelope spending counts twice.
+
+**Assumptions**
+
+- A110. An account's CSV reconciliation counts split parts that are transfers to that account: server, local store and `balanceDelta`. Rows without parts give the same result as before.
+- A111. The server uses the D-15 order also for a kept row. With 1 part left, any update that R-196 checks gets the count text, also when the new amount equals that part. The R-197 example gets this text, plus a case with 3 parts of which 2 stay (sum text).
+- A112. The server gives each part a new id, sets `sort_order` to its position from 0, and returns the parts in input order. It ignores `id` and `sort_order` from the caller. This equals the local store.
+- A113. A change of direction in the form negates all parts, transfer parts included. The figures on screen stay the same.
+- A114. A change of the amount leaves the parts. The editor shows the remaining amount, and saving is blocked until it is 0.
+- A115. The form negates the parts whenever the sign that the editor sees changes, also when the amount goes from empty to a value or back. `SplitEditor` does not change for this.
+- A116. The form offers the split only for kind `normal`. A `Split` button starts with two empty parts and hides the envelope choice. When the last part is removed, the envelope choice returns with its earlier value.
+- A117. The details of F12 stand as built, also `Transfer: unknown account`: amounts take the sign of the transaction and a leading minus means the opposite sign; a transfer part shows `Transfer: <account>` and is not created in the editor; the envelope choices are those of `TransactionForm` plus the part's own envelope; the `splitError` text is shown by `TransactionForm`. R-143 states them.
+- A118. When a sync brings parts for a row, the parts of that row without a YNAB link are deleted first and counted in `splits_deleted` (YNAB overwrites the rows it created). A YNAB change that brings no parts leaves the user's division. Known limit: if YNAB sends only some of the parts, the others are missing until a replace, and `Split sums that differ` shows it. R-073 is reworded.
+- A119. The form leaves `splits` out when the parts were not changed. A change of note or payee then keeps the YNAB links (R-199).
+- A120. The test connection failure is a closed connection: sqlx 0.8.6 reports a read of 0 bytes as 0x00. `sslmode=disable` would only move the error, so it is rejected. The test helper tries a lost connection again, at most 5 times with a short pause, and prints a line each time, in the three places of `backend/tests/common/mod.rs` where it can occur: first connect, pool, `drop_db`. Other errors fail at once. ST-39 gets this exception. The cause (port forwarding of Docker) is likely, not proven.
+- A121. After a split is saved, the over-limit toast is checked for the envelope of each part. The envelope filter reads the parts of a split row, not the envelope of the parent.
+- A122. F18 and F21 move with their IDs to a new chain `split-form` after `budget-ui` and `split-api`; `budget-ui` goes after `budget-api`. Groups, assigned amounts and the sync button do not wait for `split-api`.
+- A123. These API answers stay as on the other routes: 422 plain text for a bad body, an empty name is stored, `null` keeps a non-null value, axum's text for a repeated parameter, and the month forms that `month_range` accepts today. The app never sends any of these.
+- A124. The CSV import route ignores a `splits` key of any type (R-125 gets an example with a text value).
+- A125. A transfer with the payee `Starting Balance` stays a transfer (R-060; M15 gets the test).
+- A126. A failed status read after the panel is closed still sends its toast (R-172).
+- A127. A paused container ends `run.sh` with Docker's text and exit 1. If another process is still removing the container, the script can end with exit 1 after 30 s; the next start works.
+- A128. The local store does not check that a `group_id` exists, because the form offers only existing groups. The text for an unknown group is `Category group not found.` A saved envelope without `group_id` is shown under `Other`.
+- A129. Heatmap tooltips use the time zone of the page load until a reload (D-61).
+- A130. "Existing test files unchanged" (R-146) means the files that existed before this design.
+
+**Dropped, no effect for the user:** the mounted ref in `SyncPanel.jsx`; one failed `SyncPanel` test on a sleeping Mac; the test of an error thrown by `onSynced` (R-200, D-62); the unused import in `Heatmap.jsx`; the padded month in `/api/allocations` (solved in B03); the test of typed text after a removal in `SplitEditor`.
