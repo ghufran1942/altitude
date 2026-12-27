@@ -209,6 +209,10 @@ function splitRowError(row) {
   return null;
 }
 
+/* An update that sets none of these is not checked, as on the server: the parts
+   of a stored row may no longer add up, and its note must stay editable. */
+const SPLIT_CHECK_FIELDS = ["splits", "amount_cents", "envelope_id", "transfer_account_id", "kind"];
+
 /** Throws when the row has parts that the server would refuse. */
 function checkSplitRow(row) {
   const error = row.splits.length ? splitRowError(row) : null;
@@ -235,10 +239,8 @@ export async function updateTransaction(id, patch) {
   const { splits, ...fields } = patch;
   Object.assign(row, fields);
   // An absent `splits` keeps the parts; `[]` or null removes them.
-  if (splits !== undefined) {
-    row.splits = newParts(splits);
-    checkSplitRow(row);
-  }
+  if (splits !== undefined) row.splits = newParts(splits);
+  if (SPLIT_CHECK_FIELDS.some((field) => patch[field] !== undefined)) checkSplitRow(row);
   write(db);
   return row;
 }

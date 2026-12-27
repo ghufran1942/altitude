@@ -371,3 +371,54 @@ describe("local store: split parts as saved", () => {
     expect((await month()).map((t) => t.splits)).toEqual([[]]);
   });
 });
+
+/* ---------------- updates that keep the parts ---------------- */
+
+// [case, patch, text]
+const refusedKept = [
+  ["amount -1", { amount_cents: -1 }, SUM],
+  ["an envelope", { envelope_id: "e1" }, ENVELOPE],
+  ["a transfer account", { transfer_account_id: "y" }, TRANSFER],
+  ["kind transfer", { kind: "transfer" }, KIND],
+  ["amount and envelope", { amount_cents: -1, envelope_id: "e1" }, SUM],
+  ["envelope and transfer account", { envelope_id: "e1", transfer_account_id: "y", kind: "transfer" }, ENVELOPE],
+  ["transfer account and kind", { transfer_account_id: "y", kind: "transfer" }, TRANSFER],
+];
+
+describe("local store: updates that keep split parts", () => {
+  // R-198 (R-196, D-15, A86)
+  it.each(refusedKept)("refuses %s on a split row and changes nothing", async (_case, patch, text) => {
+    const row = await local.createTransaction("u", parent({ splits: halves() }));
+    const before = await month();
+
+    await expect(local.updateTransaction(row.id, patch)).rejects.toThrow(new RegExp(`^${text}$`));
+    expect(await month()).toEqual(before);
+  });
+
+  // R-198 (R-196)
+  it.each([[{ note: "x" }], [{ amount_cents: -10000, envelope_id: null }]])("stores %j on a split row", async (patch) => {
+    const row = await local.createTransaction("u", parent({ splits: halves() }));
+    const expected = { ...row, ...patch };
+
+    expect(await local.updateTransaction(row.id, patch)).toEqual(expected);
+    expect(await month()).toEqual([expected]);
+  });
+
+  // R-198 (R-196): the same bodies on a row without parts.
+  it.each(refusedKept.slice(0, 4))("stores %s on a row without parts", async (_case, patch) => {
+    const row = await local.createTransaction("u", parent());
+
+    await local.updateTransaction(row.id, patch);
+    expect(await month()).toEqual([{ ...row, ...patch }]);
+  });
+
+  // R-198 (R-196): only the four fields start the check, also when the parts no longer add up.
+  it("checks a row whose parts do not add up only when one of the four fields is set", async () => {
+    const row = await local.createTransaction("u", parent({ splits: [part(-7000), part(-2000), part(-1000)] }));
+    editSaved((t) => t.splits.pop());
+
+    await local.updateTransaction(row.id, { note: "x" });
+    await expect(local.updateTransaction(row.id, { amount_cents: -10000 })).rejects.toThrow(new RegExp(`^${SUM}$`));
+    expect(await month()).toEqual([{ ...row, note: "x", splits: row.splits.slice(0, 2) }]);
+  });
+});
