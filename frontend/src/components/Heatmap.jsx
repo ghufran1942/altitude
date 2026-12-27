@@ -1,6 +1,9 @@
-import React, { useMemo } from "react";
+import React, { memo, useMemo } from "react";
 import { MONTHS, todayKey } from "../lib/dates.js";
 import { counts } from "../lib/tree.js";
+
+/* One date formatter for the tooltips of all squares (D-61). */
+const dayFormat = new Intl.DateTimeFormat([], { month: "short", day: "numeric", year: "numeric" });
 
 export function levelFor(count) {
   if (count <= 0) return 0;
@@ -10,7 +13,8 @@ export function levelFor(count) {
   return 4;
 }
 
-export function Heatmap({ C, completions }) {
+/* The squares take their size and colour from the heat-<level> classes in base.css. */
+export const Heatmap = memo(function Heatmap({ C, completions }) {
   const counts = useMemo(() => {
     const m = {};
     completions.forEach((k) => { m[k] = (m[k] || 0) + 1; });
@@ -47,8 +51,10 @@ export function Heatmap({ C, completions }) {
   const cell = 12, gap = 3, colW = cell + gap;
   const totalContribs = Object.values(counts).reduce((a, b) => a + b, 0);
 
+  const heatVars = Object.fromEntries([C.heatEmpty, ...C.heatRamp].map((colour, i) => [`--heat-${i}`, colour]));
+
   return (
-    <div>
+    <div style={heatVars}>
       <div style={{ overflowX: "auto", paddingBottom: 6 }}>
         <div style={{ display: "inline-block", minWidth: "min-content" }}>
           {/* month labels */}
@@ -70,11 +76,9 @@ export function Heatmap({ C, completions }) {
                 <div key={wi} style={{ display: "flex", flexDirection: "column", gap }}>
                   {col.map((c, di) => {
                     if (!c) return <div key={di} style={{ width: cell, height: cell }} />;
-                    const lvl = levelFor(c.count);
-                    const bg = lvl === 0 ? C.heatEmpty : C.heatRamp[lvl - 1];
                     return (
-                      <div key={di} title={`${c.count} on ${c.date.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`}
-                        style={{ width: cell, height: cell, borderRadius: 3, background: bg }} />
+                      <div key={di} className={`heat-${levelFor(c.count)}`}
+                        title={`${c.count} on ${dayFormat.format(c.date)}`} />
                     );
                   })}
                 </div>
@@ -87,10 +91,10 @@ export function Heatmap({ C, completions }) {
         <span style={{ fontSize: 12, color: C.muted }}>{totalContribs} contribution{totalContribs !== 1 ? "s" : ""} in the last year</span>
         <div style={{ flex: 1 }} />
         <span style={{ fontSize: 12, color: C.muted }}>Less</span>
-        <div style={{ width: cell, height: cell, borderRadius: 3, background: C.heatEmpty }} />
-        {C.heatRamp.map((c, i) => <div key={i} style={{ width: cell, height: cell, borderRadius: 3, background: c }} />)}
+        <div className="heat-0" />
+        {C.heatRamp.map((c, i) => <div key={i} className={`heat-${i + 1}`} />)}
         <span style={{ fontSize: 12, color: C.muted }}>More</span>
       </div>
     </div>
   );
-}
+});
