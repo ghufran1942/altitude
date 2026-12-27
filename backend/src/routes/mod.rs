@@ -61,6 +61,7 @@ pub fn router(state: AppState) -> Router {
             "/transactions/{id}",
             patch(budget::update_transaction).delete(budget::delete_transaction),
         )
+        .route("/allocations", get(budget::list_allocations))
         .route("/budget/monthly-totals", get(budget::monthly_totals))
         .route("/budget/account-totals", get(budget::account_totals))
         .route(

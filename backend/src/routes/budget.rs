@@ -1,5 +1,5 @@
-//! Budget: accounts, category groups, envelopes, transactions and the paycheck
-//! template.
+//! Budget: accounts, category groups, envelopes, transactions, allocations and
+//! the paycheck template.
 //!
 //! Every query is limited to the signed-in user (`user_id = $1`). The
 //! composite foreign keys in the schema also stop a row from pointing at
@@ -642,6 +642,50 @@ pub async fn existing_hashes(
     Ok(Json(json!({ "hashes": found })))
 }
 
+/* ---------------- allocations ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Allocation {
+    pub envelope_id: Uuid,
+    pub month: String,
+    pub amount_cents: i64,
+}
+
+#[derive(Deserialize)]
+pub struct AllocationFilter {
+    pub month: Option<String>,
+}
+
+/// Refuse a month that is not exactly `YYYY-MM`. `month_range` alone also
+/// takes a padded or signed month such as `2026- 3` or `+2026-3`.
+fn check_month(month: &str) -> ApiResult<()> {
+    let (start, _) = month_range(month)?;
+    if start.format("%Y-%m").to_string() != month {
+        return Err(ApiError::BadRequest("month must be YYYY-MM".into()));
+    }
+    Ok(())
+}
+
+/// The allocations of one month, `month=YYYY-MM`.
+pub async fn list_allocations(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Query(f): Query<AllocationFilter>,
+) -> ApiResult<Json<Vec<Allocation>>> {
+    let month = f.month.unwrap_or_default();
+    check_month(&month)?;
+    let rows = sqlx::query_as(
+        "select envelope_id, month, amount_cents from allocations
+         where user_id = $1 and month = $2
+         order by envelope_id",
+    )
+    .bind(u.id)
+    .bind(month)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
 /* ---------------- totals ---------------- */
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -759,6 +803,18 @@ mod tests {
         assert!(month_range("2026-1").is_err());
         assert!(month_range("2026-13").is_err());
         assert!(month_range("abcd-ef").is_err());
+    }
+
+    #[test]
+    fn check_month_refuses_what_month_range_lets_through() {
+        assert!(check_month("2026-03").is_ok());
+        for month in ["2026- 3", " 2026-3", "+2026-3"] {
+            assert!(month_range(month).is_ok(), "{month:?}");
+            let refused = check_month(month).unwrap_err();
+            assert_eq!(refused.to_string(), "month must be YYYY-MM", "{month:?}");
+        }
+        assert!(check_month("").is_err());
+        assert!(check_month("2026-13").is_err());
     }
 
     #[test]
