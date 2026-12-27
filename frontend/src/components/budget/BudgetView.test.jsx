@@ -492,6 +492,32 @@ describe("BudgetView: YNAB sync", () => {
     expect(screen.queryByText("payee december")).not.toBeInTheDocument();
   });
 
+  // R-200, D-62, E6: a reload that fails after a run is one toast, never a rejection.
+  it.each([
+    ["the accounts", ["listAccounts"]],
+    ["the month", ["listMonth"]],
+    ["the accounts and the month", ["listAccounts", "listMonth"]],
+  ])("shows one toast and enables the panel again when the reload of %s fails", async (_case, failing) => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { onToast, resolve } = await startFilteredRun();
+      for (const read of failing) store[read].mockRejectedValue(new Error("load budget: boom"));
+      const statusReads = getSyncStatus.mock.calls.length;
+
+      await act(async () => resolve({}));
+      // Node reports an unhandled rejection only after the microtasks of this turn.
+      await act(() => new Promise((done) => setImmediate(done)));
+      expect(onToast.mock.calls).toEqual([["load budget: boom"]]);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(getSyncStatus.mock.calls.length).toBe(statusReads + 1);
+      expect(screen.getByRole("button", { name: "Sync now" })).toBeEnabled();
+      expect(screen.getByRole("checkbox")).toBeEnabled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   // R-175, D-6: the first sync from the setup screen brings the accounts.
   it("shows the budget when a run from the setup screen brings an account", async () => {
     getSyncStatus.mockResolvedValue(unsynced);
