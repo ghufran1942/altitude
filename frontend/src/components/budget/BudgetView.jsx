@@ -6,6 +6,7 @@ import {
   accountBalances, netWorth, indexMonthlyTotals, baselineFor, startingAdjustment,
 } from "../../lib/budget/budget.js";
 import { groupEnvelopeRows } from "../../lib/budget/groups.js";
+import { barReference, indexAllocations } from "../../lib/budget/allocations.js";
 import * as cloudStore from "../../lib/budget/budgetStore.js";
 import * as localStore from "../../lib/budget/localBudgetStore.js";
 import { TransactionForm, AccountManager, EnvelopeManager, smallBtn } from "./BudgetForms.jsx";
@@ -20,6 +21,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [envelopes, setEnvelopes] = useState([]);
   const [groups, setGroups] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [allocationsByMonth, setAllocationsByMonth] = useState({});
   const [totals, setTotals] = useState([]);
   const [acctTotals, setAcctTotals] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -65,8 +67,12 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   }, [store, userId, refreshDue]);
 
   const loadMonth = useCallback(async (m) => {
-    const rows = await store.listMonth(userId, m);
+    const [rows, allocations] = await Promise.all([
+      store.listMonth(userId, m), store.listAllocations(userId, m),
+    ]);
     setTransactions(rows);
+    // Kept per month, so a late answer for another month cannot replace this one's.
+    setAllocationsByMonth((all) => ({ ...all, [m]: allocations }));
     return rows;
   }, [store, userId]);
 
@@ -110,6 +116,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const summary = useMemo(() => monthSummary(transactions), [transactions]);
   const envRows = useMemo(() => envelopeSpending(envelopes, transactions), [envelopes, transactions]);
   const envSections = useMemo(() => groupEnvelopeRows(envRows, groups), [envRows, groups]);
+  const allocated = useMemo(
+    () => indexAllocations(allocationsByMonth[month] ?? []), [allocationsByMonth, month]);
   const totalsIndex = useMemo(() => indexMonthlyTotals(
     totals.map((r) => ({ ...r, total_cents: Number(r.total_cents) }))), [totals]);
   const worth = useMemo(() => {
@@ -494,11 +502,15 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
               <h3 style={{ margin: 0, padding: "12px 6px 6px", fontSize: 12, fontWeight: 700,
                 color: C.ink }}>{group ? group.name : "Other"}</h3>
               {rows.map(({ envelope, spent }) => {
-                /* An explicit limit beats the trailing average — it is what the
-                   user actually asked to be measured against. */
-                const limit = envelope.limit_cents ?? null;
-                const base = limit ?? (envelope.id === "__unassigned" ? null
-                  : baselineFor(envelope.id, totalsIndex, month));
+                /* An explicit limit beats the month's allocation and the trailing
+                   average — it is what the user actually asked to be measured against. */
+                const reference = barReference({
+                  limitCents: envelope.limit_cents,
+                  allocationCents: allocated.get(envelope.id),
+                  baselineCents: envelope.id === "__unassigned" ? null
+                    : baselineFor(envelope.id, totalsIndex, month),
+                });
+                const base = reference ? reference.cents : null;
                 // Refunds can net an envelope below zero; a negative bar width is
                 // not a thing, so floor it.
                 const pct = base ? Math.min(100, Math.max(0, Math.round((100 * spent) / base))) : 0;
@@ -526,8 +538,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
                         amounts stay in one line down the list. */}
                     {!isPhone && (
                       <span style={{ fontSize: 12, width: 96, textAlign: "right",
-                        color: limit != null && over ? C.amber : C.muted }}>
-                        {base == null ? "" : limit != null ? `limit ${money(limit)}` : `avg ${money(base)}`}
+                        color: reference?.source === "limit" && over ? C.amber : C.muted }}>
+                        {reference ? `${reference.source} ${money(reference.cents)}` : ""}
                       </span>
                     )}
                     {!isPhone && (
