@@ -1,4 +1,5 @@
-//! Budget: accounts, envelopes, transactions and the paycheck template.
+//! Budget: accounts, category groups, envelopes, transactions and the paycheck
+//! template.
 //!
 //! Every query is limited to the signed-in user (`user_id = $1`). The
 //! composite foreign keys in the schema also stop a row from pointing at
@@ -139,6 +140,89 @@ pub async fn delete_account_transactions(
         .await?
         .rows_affected();
     Ok(Json(json!({ "deleted": n })))
+}
+
+/* ---------------- category groups ---------------- */
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct CategoryGroup {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub sort_order: i32,
+    pub archived: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct NewCategoryGroup {
+    pub name: String,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct CategoryGroupPatch {
+    pub name: Option<String>,
+    pub sort_order: Option<i32>,
+    pub archived: Option<bool>,
+}
+
+pub async fn list_category_groups(
+    State(s): State<AppState>,
+    u: AuthUser,
+) -> ApiResult<Json<Vec<CategoryGroup>>> {
+    let rows = sqlx::query_as(
+        "select * from category_groups where user_id = $1 order by sort_order, created_at",
+    )
+    .bind(u.id)
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_category_group(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Json(g): Json<NewCategoryGroup>,
+) -> ApiResult<(StatusCode, Json<CategoryGroup>)> {
+    let row = sqlx::query_as(
+        "insert into category_groups (user_id, name, sort_order, archived)
+         values ($1, $2, coalesce($3, 0), coalesce($4, false))
+         returning *",
+    )
+    .bind(u.id)
+    .bind(g.name)
+    .bind(g.sort_order)
+    .bind(g.archived)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+pub async fn update_category_group(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(p): Json<CategoryGroupPatch>,
+) -> ApiResult<Json<CategoryGroup>> {
+    let row = sqlx::query_as(
+        "update category_groups set
+           name = coalesce($3, name),
+           sort_order = coalesce($4, sort_order),
+           archived = coalesce($5, archived)
+         where user_id = $1 and id = $2
+         returning *",
+    )
+    .bind(u.id)
+    .bind(id)
+    .bind(p.name)
+    .bind(p.sort_order)
+    .bind(p.archived)
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(row))
 }
 
 /* ---------------- envelopes ---------------- */
