@@ -115,6 +115,9 @@ pub struct CategoryGroup {
 pub struct Category {
     pub id: String,
     pub category_group_id: String,
+    /// Name of the group; `None` when the key is absent or null (R-182, S3-I150).
+    #[serde(default)]
+    pub category_group_name: Option<String>,
     pub name: String,
     pub hidden: bool,
     pub internal: bool,
@@ -672,5 +675,47 @@ mod tests_y07 {
         assert_eq!(plan.transactions[0].memo, None);
         assert_eq!(plan.transactions[0].amount, -220);
         assert!(plan.subtransactions.is_empty());
+    }
+
+    // A category object; `group_name` is the raw JSON member text, or empty to omit the key.
+    fn category_json(group_name: &str) -> String {
+        format!(
+            r#"{{"id":"c1","category_group_id":"g1",{group_name}"name":"Visa","hidden":false,
+            "internal":false,"budgeted":0,"activity":0,"balance":0,"deleted":false}}"#
+        )
+    }
+
+    // R-182, S3-I150: a present group name is kept verbatim, also an empty one.
+    #[test]
+    fn category_group_name_present_is_kept() {
+        for name in ["Credit Card Payments", "Bills", ""] {
+            let json = category_json(&format!(r#""category_group_name":"{name}","#));
+            let c: Category = serde_json::from_str(&json).unwrap();
+            assert_eq!(c.category_group_name.as_deref(), Some(name));
+            assert_eq!(c.category_group_id, "g1");
+            assert_eq!(c.name, "Visa");
+        }
+    }
+
+    // R-182, S3-I150, S1-R19: an absent key and a null value are both None.
+    #[test]
+    fn category_group_name_absent_or_null_is_none() {
+        for member in ["", r#""category_group_name":null,"#] {
+            let c: Category = serde_json::from_str(&category_json(member)).unwrap();
+            assert_eq!(c.category_group_name, None, "member {member:?}");
+        }
+    }
+
+    // R-182, S3-I150: the group name is a string; another JSON type is refused.
+    #[test]
+    fn category_group_name_that_is_not_a_string_is_rejected() {
+        let json = category_json(r#""category_group_name":5,"#);
+        let err = serde_json::from_str::<Category>(&json).unwrap_err();
+        assert!(err.is_data(), "{err}");
+        assert!(
+            err.to_string()
+                .contains("invalid type: integer `5`, expected a string"),
+            "{err}"
+        );
     }
 }

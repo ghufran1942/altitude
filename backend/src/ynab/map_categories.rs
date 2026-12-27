@@ -152,6 +152,7 @@ mod tests {
         Category {
             id: id.to_string(),
             category_group_id: group.to_string(),
+            category_group_name: None,
             name: format!("name-{id}"),
             hidden,
             internal,
