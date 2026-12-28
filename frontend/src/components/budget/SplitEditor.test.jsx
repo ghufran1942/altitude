@@ -156,6 +156,20 @@ describe("SplitEditor", () => {
     expect(choices(2)).toEqual(["", "e1", "e2"]);
   });
 
+  // R-143: the account of a transfer part that is not in the list.
+  it("names an account that it does not know as unknown", () => {
+    setup(-10000, [part(-10000, { transfer_account_id: "gone" })]);
+    expect(screen.getByText("Transfer: unknown account")).toBeInTheDocument();
+  });
+
+  // R-143: the empty choice follows the sign of the transaction.
+  it.each([[10000, "Income (no envelope)"], [-10000, "Unassigned"]])(
+    "labels the empty envelope choice for a total of %i as %s", (total, text) => {
+      setup(total, [part(0)]);
+      expect(envelope(1).options[0]).toHaveTextContent(text);
+      expect(envelope(1).options[0]).toHaveValue("");
+    });
+
   it("leaves the splitError texts to the form", () => {
     const { container } = setup(-10000, [part(-6000)]);
     expect(container).not.toHaveTextContent("a split needs 2 to 100 parts");

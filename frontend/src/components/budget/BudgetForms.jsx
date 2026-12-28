@@ -1,21 +1,33 @@
 import React, { useState } from "react";
 import { todayKey } from "../../lib/dates.js";
 import { parseMoney, centsToInput, money } from "../../lib/budget/money.js";
+import { splitError } from "../../lib/budget/splits.js";
+import { fieldStyle, smallBtn } from "./formStyles.js";
+import SplitEditor, { EMPTY_PART } from "./SplitEditor.jsx";
 
 /* ---------------- shared field styles ---------------- */
 
-export const fieldStyle = (C, font) => ({
-  padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`,
-  background: C.bg, color: C.ink, fontFamily: font, fontSize: 13, width: "100%",
-});
-export const smallBtn = (C, font) => ({
-  fontFamily: font, fontSize: 12, fontWeight: 600, cursor: "pointer",
-  padding: "5px 10px", borderRadius: 7, border: `1px solid ${C.border}`,
-  background: C.surface, color: C.muted,
-});
+export { fieldStyle, smallBtn };
 const label = (C) => ({ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" });
 
 /* ---------------- transaction form ---------------- */
+
+/** Amount text → cents with the sign of `direction`; text without a number counts as 0. */
+function signedCents(amount, direction) {
+  const cents = Math.abs(parseMoney(amount) ?? 0);
+  return direction === "out" ? -cents : cents;
+}
+
+/** The parts with the opposite sign; a part of 0 stays 0 (never -0). */
+const negateParts = (parts) =>
+  parts.map((part) => ({ ...part, amount_cents: -part.amount_cents || 0 }));
+
+/** True for the same stored parts in the same order, with the same amounts and envelopes. */
+const sameParts = (before, after) =>
+  before.length === after.length && before.every((part, i) =>
+    part.id === after[i].id
+    && part.amount_cents === after[i].amount_cents
+    && part.envelope_id === after[i].envelope_id);
 
 /**
  * One form for both new and existing rows. `direction` keeps the sign out of
@@ -36,6 +48,9 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const [note, setNote] = useState(start.note || "");
   const [accountId, setAccountId] = useState(start.account_id || live[0]?.id || "");
   const [envelopeId, setEnvelopeId] = useState(start.envelope_id || "");
+  // The parts of a split; empty when the transaction is not split.
+  const [openedParts] = useState(start.splits || []);
+  const [parts, setParts] = useState(openedParts);
   const [kind, setKind] = useState(start.kind || "normal");
   const [transferTo, setTransferTo] = useState(start.transfer_account_id || "");
   const [busy, setBusy] = useState(false);
@@ -44,24 +59,40 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const f = fieldStyle(C, font);
   const btn = smallBtn(C, font);
   const isTransfer = kind === "transfer";
+  const isSplit = !isTransfer && parts.length > 0;
+  const amountCents = signedCents(amount, direction);
+
+  /* SplitEditor shows the parts relative to the sign of the amount, and an
+     amount of 0 counts as positive. When that sign changes, the parts change
+     with it, also while a transfer hides them. */
+  const changeAmount = (nextAmount, nextDirection) => {
+    const nextCents = signedCents(nextAmount, nextDirection);
+    setAmount(nextAmount);
+    setDirection(nextDirection);
+    if ((nextCents < 0) !== (amountCents < 0)) setParts(negateParts(parts));
+  };
 
   const submit = async () => {
-    const cents = parseMoney(amount);
-    if (cents == null || cents === 0) { setError("Enter an amount"); return; }
+    if (amountCents === 0) { setError("Enter an amount"); return; }
     if (!accountId) { setError("Pick an account"); return; }
     if (isTransfer && !transferTo) { setError("Pick a destination account"); return; }
     if (isTransfer && transferTo === accountId) { setError("Pick a different account"); return; }
+    const partsError = isSplit ? splitError(amountCents, parts) : null;
+    if (partsError) { setError(partsError); return; }
+    // Without the key `splits` the store keeps the parts; an empty list removes them.
+    const savedParts = isSplit ? parts : [];
     setBusy(true); setError(null);
     try {
       await onSave({
         date,
-        amount_cents: direction === "out" ? -Math.abs(cents) : Math.abs(cents),
+        amount_cents: amountCents,
         payee: payee.trim() || null,
         note: note.trim() || null,
         account_id: accountId,
-        envelope_id: isTransfer ? null : envelopeId || null,
+        envelope_id: isTransfer || isSplit ? null : envelopeId || null,
         transfer_account_id: isTransfer ? transferTo : null,
         kind,
+        ...(sameParts(openedParts, savedParts) ? {} : { splits: savedParts }),
       });
     } catch (e) {
       setError(e.message || "Could not save");
@@ -88,13 +119,13 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
         <div>
           <span style={label(C)}>Amount</span>
           <div style={{ display: "flex", gap: 6 }}>
-            <input value={amount} onChange={(e) => setAmount(e.target.value)}
+            <input value={amount} onChange={(e) => changeAmount(e.target.value, direction)}
               onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
               placeholder="0.00" inputMode="decimal" style={{ ...f, flex: 1 }} />
             {!isTransfer && (
               <div style={{ display: "flex", gap: 3 }}>
                 {[["out", "−"], ["in", "+"]].map(([d, t]) => (
-                  <button key={d} onClick={() => setDirection(d)} aria-label={d === "out" ? "Outflow" : "Inflow"}
+                  <button key={d} onClick={() => changeAmount(amount, d)} aria-label={d === "out" ? "Outflow" : "Inflow"}
                     style={{ ...btn, padding: "5px 9px", fontSize: 14,
                       border: `1px solid ${direction === d ? C.accent : C.border}`,
                       background: direction === d ? C.accent : "transparent",
@@ -113,7 +144,7 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
         </select>
       </div>
 
-      {isTransfer ? (
+      {isTransfer && (
         <div style={{ marginBottom: 12 }}>
           <span style={label(C)}>To account</span>
           <select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} style={f}>
@@ -126,13 +157,28 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
             Transfers move your own money — they don't count as income or spending.
           </div>
         </div>
-      ) : (
+      )}
+      {!isTransfer && !isSplit && (
         <div style={{ marginBottom: 12 }}>
           <span style={label(C)}>Envelope</span>
-          <select value={envelopeId} onChange={(e) => setEnvelopeId(e.target.value)} style={f}>
-            <option value="">{direction === "in" ? "Income (no envelope)" : "Unassigned"}</option>
-            {envs.map((e) => <option key={e.id} value={e.id}>{e.icon} {e.name}</option>)}
-          </select>
+          <div style={{ display: "flex", gap: 6 }}>
+            <select value={envelopeId} onChange={(e) => setEnvelopeId(e.target.value)}
+              style={{ ...f, flex: 1, minWidth: 0 }}>
+              <option value="">{direction === "in" ? "Income (no envelope)" : "Unassigned"}</option>
+              {envs.map((e) => <option key={e.id} value={e.id}>{e.icon} {e.name}</option>)}
+            </select>
+            {kind === "normal" && (
+              <button onClick={() => setParts([EMPTY_PART, EMPTY_PART])} style={btn}>Split</button>
+            )}
+          </div>
+        </div>
+      )}
+      {parts.length > 0 && (
+        // Hidden, not removed, for a transfer: the editor holds the text that the user typed.
+        <div style={{ display: isTransfer ? "none" : "block" }}>
+          <span style={label(C)}>Split</span>
+          <SplitEditor C={C} font={font} amountCents={amountCents} envelopes={envelopes}
+            accounts={accounts} value={parts} onChange={setParts} />
         </div>
       )}
 
@@ -470,8 +516,9 @@ export function EnvelopeManager({ C, font, envelopes, groups, spending, onCreate
       {groupError && <div style={{ fontSize: 12, color: C.danger, marginTop: 8 }}>{groupError}</div>}
       <div style={{ fontSize: 12, color: C.muted, marginTop: 12, lineHeight: 1.6 }}>
         A monthly limit turns that envelope's bar into progress against the limit and
-        warns you once the month's spending goes past it. Leave it blank to fall back
-        to the trailing three-month average instead.
+        warns you once the month's spending goes past it. Leave it blank to use
+        the amount assigned for the month, or the trailing three-month average when
+        there is none.
         <br />
         Archiving an envelope hides it from the pickers but keeps every past transaction
         attached to it.

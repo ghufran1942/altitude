@@ -24,6 +24,7 @@ function reportLines(report) {
     ["Transactions deleted", transactions.deleted],
     ["Transactions skipped", transactions.skipped],
     ["Split parts updated", transactions.splits_upserted],
+    ["Split parts deleted", transactions.splits_deleted],
     ["Split parts skipped", transactions.splits_skipped],
     ["Split sums that differ", transactions.split_sum_mismatches],
     ["Amounts rounded", report.rounded_amounts],
