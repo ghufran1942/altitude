@@ -1,5 +1,5 @@
 //! End to end: `POST /api/sync/ynab` with the full plan export, then the budget API (R-091,
-//! R-105, R-109, R-166). Needs `sandbox/run.sh`.
+//! R-105, R-109, R-166) and the whole state against `expected.md` (R-113). Needs `sandbox/run.sh`.
 
 mod common;
 mod fake_ynab;
@@ -10,11 +10,13 @@ use common::{spawn_with, token, TestApp};
 use fake_ynab::FakeYnab;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
 
 const FULL: &str = include_str!("fixtures/ynab/plan_full.json");
 const PLAN: &str = "11111111-1111-4111-8111-111111111111";
 const TOKEN: &str = "tok-secret-123";
 const EMAIL: &str = "ann@example.com";
+const EXPECTED: &str = include_str!("fixtures/ynab/expected.md");
 const ONE_PLAN: &str =
     r#"{"data":{"plans":[{"id":"11111111-1111-4111-8111-111111111111","name":"Household"}]}}"#;
 
@@ -144,5 +146,106 @@ async fn replace_without_any_plan_is_502_and_brings_no_rows() {
     assert_eq!(got, (StatusCode::BAD_GATEWAY, want));
     assert_eq!(fake.requests().len(), 1);
     assert!(list(&app, &user, "/api/accounts").await.is_empty());
+    app.cleanup().await;
+}
+
+/// The rows of each kind that the API shows, plus the report as one row.
+async fn state(app: &TestApp, user: &str, report: &Value) -> BTreeMap<&'static str, Vec<Value>> {
+    let accounts = list(app, user, "/api/accounts").await;
+    // A row that any account sees, once. Each row has an account, so this is every row.
+    let mut transactions = BTreeMap::new();
+    for account in &accounts {
+        let id = account["id"].as_str().unwrap();
+        let path = format!("/api/transactions?account_id={id}&through=2999-12-31");
+        for row in list(app, user, &path).await {
+            transactions.insert(row["id"].to_string(), row);
+        }
+    }
+    let transactions: Vec<Value> = transactions.into_values().collect();
+    let mut parts = Vec::new();
+    for row in &transactions {
+        for part in row["splits"].as_array().unwrap() {
+            let mut part = part.clone();
+            (part["date"], part["account_id"]) = (row["date"].clone(), row["account_id"].clone());
+            parts.push(part);
+        }
+    }
+    let mut allocations = Vec::new();
+    for month in ["2026-01", "2026-02", "2026-03", "2026-04"] {
+        allocations.extend(list(app, user, &format!("/api/allocations?month={month}")).await);
+    }
+    let summary = json!({"splits_skipped": report["transactions"]["splits_skipped"],
+        "balance_differences": report["balance_differences"].as_array().unwrap().len()});
+    BTreeMap::from([
+        ("Report", vec![summary]),
+        ("Groups", list(app, user, "/api/category-groups").await),
+        ("Envelopes", list(app, user, "/api/envelopes").await),
+        ("Transactions", transactions),
+        ("Split parts", parts),
+        ("Allocations", allocations),
+        (
+            "Monthly totals",
+            list(app, user, "/api/budget/monthly-totals").await,
+        ),
+        (
+            "Account totals",
+            list(app, user, "/api/budget/account-totals").await,
+        ),
+        ("Accounts", accounts),
+    ])
+}
+
+/// Compares `state` with the tables of the `## title` section of `expected.md`. The header of a
+/// table names the fields to compare; `x` also reads the field `x_id`.
+fn assert_listed(title: &str, state: &BTreeMap<&str, Vec<Value>>) {
+    let heading = format!("\n## {title}\n");
+    let section = EXPECTED.split_once(&heading).expect("section").1;
+    let section = section.split("\n## ").next().unwrap();
+    let names: HashMap<&Value, &Value> = ["Accounts", "Groups", "Envelopes"]
+        .iter()
+        .flat_map(|kind| &state[kind])
+        .map(|row| (&row["id"], &row["name"]))
+        .collect();
+    let cell = |row: &Value, column: &str| {
+        let value = row.get(column).or_else(|| row.get(format!("{column}_id")));
+        let value = value.unwrap_or_else(|| panic!("no field {column} in {row}"));
+        match *names.get(value).unwrap_or(&value) {
+            Value::Null => "-".to_string(),
+            Value::Bool(yes) => if *yes { "yes" } else { "no" }.to_string(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }
+    };
+    let mut listed = Vec::new();
+    for table in section.split("\n### ").skip(1) {
+        let (kind, body) = table.split_once('\n').unwrap();
+        let mut lines = body.lines().filter_map(|line| line.strip_prefix('|'));
+        let cells = |line: &str| -> Vec<String> {
+            let line = line.trim_end_matches('|');
+            line.split('|').map(|c| c.trim().to_string()).collect()
+        };
+        let columns = cells(lines.next().unwrap());
+        let mut want: Vec<_> = lines.skip(1).map(cells).collect();
+        let rows = state.get(kind).expect(kind);
+        let row_cells = |row| columns.iter().map(|c| cell(row, c)).collect::<Vec<_>>();
+        let mut got: Vec<_> = rows.iter().map(row_cells).collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{title}: {kind} {columns:?}");
+        listed.push(kind);
+    }
+    listed.sort_unstable();
+    assert!(listed.iter().eq(state.keys()), "{title}: {listed:?}");
+}
+
+// R-113: after a replace, the whole state is the listed one.
+#[tokio::test]
+async fn replace_gives_the_state_of_the_expected_list() {
+    let export = answer(&format!("/{PLAN}"), FULL);
+    let (app, user, _fake) = setup(vec![answer("", ONE_PLAN), export]).await;
+    let (status, report) = sync(&app, &user, Some(json!({"replace": true}))).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let found = state(&app, &user, &report).await;
+    assert_listed("After the replace of `plan_full.json`", &found);
     app.cleanup().await;
 }
