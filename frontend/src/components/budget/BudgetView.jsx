@@ -23,7 +23,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [accounts, setAccounts] = useState([]);
   const [envelopes, setEnvelopes] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [transactions, setTransactions] = useState([]);
+  const [transactionsByMonth, setTransactionsByMonth] = useState({});
   const [allocationsByMonth, setAllocationsByMonth] = useState({});
   const [totals, setTotals] = useState([]);
   const [acctTotals, setAcctTotals] = useState([]);
@@ -74,8 +74,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     const [rows, allocations] = await Promise.all([
       store.listMonth(userId, m), store.listAllocations(userId, m),
     ]);
-    setTransactions(rows);
     // Kept per month, so a late answer for another month cannot replace this one's.
+    setTransactionsByMonth((all) => ({ ...all, [m]: rows }));
     setAllocationsByMonth((all) => ({ ...all, [m]: allocations }));
     return rows;
   }, [store, userId]);
@@ -139,6 +139,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     return m;
   }, [accounts, acctTotals]);
 
+  const transactions = useMemo(
+    () => transactionsByMonth[month] ?? [], [transactionsByMonth, month]);
   /* Amounts count the parts of a split transaction; the count is of transactions. */
   const partRows = useMemo(() => expandSplits(transactions), [transactions]);
   const summary = useMemo(

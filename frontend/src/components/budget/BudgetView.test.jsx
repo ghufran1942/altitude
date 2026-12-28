@@ -492,6 +492,49 @@ describe("BudgetView: YNAB sync", () => {
     expect(screen.queryByText("payee december")).not.toBeInTheDocument();
   });
 
+  // R-220, D-50: the December reload of a run answers after November is on show.
+  it.each([
+    ["transactions first", ["rows", "assigned"]],
+    ["allocations first", ["assigned", "rows"]],
+  ])("keeps the month on show when the answers of another month arrive late, %s", async (_case, order) => {
+    const { resolve } = await startFilteredRun();
+    const late = {
+      rows: [spend("d1", "e1", 30000), spend("d2", null, 500)],
+      assigned: [allocation("e1", 25000)],
+    };
+    const answer = {};
+    const pending = (name) => new Promise((done) => { answer[name] = () => done(late[name]); });
+    const december = { rows: pending("rows"), assigned: pending("assigned") };
+    store.listMonth.mockImplementation(async (_u, month) =>
+      month === "2026-12" ? december.rows : [spend("n1", "e1", 10000)]);
+    store.listAllocations.mockImplementation(async (_u, month) =>
+      month === "2026-12" ? december.assigned : [allocation("e1", 40000, month)]);
+
+    await act(async () => resolve({}));
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-12"]);
+    expect(store.listAllocations.mock.lastCall).toEqual(["u1", "2026-12"]);
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText("assigned $400.00")).toBeInTheDocument();
+
+    const onScreen = async () => ({
+      payees: screen.queryAllByText(/^payee /).map((el) => el.textContent),
+      count: screen.getByText(/^Transactions · /).textContent,
+      spent: screen.getByText("Spent").nextSibling.textContent,
+      reference: reference(await rowOf("Groceries")),
+      bar: barWidth(await rowOf("Groceries")),
+    });
+    const november = {
+      payees: ["payee n1"], count: "Transactions · 1", spent: "$100.00",
+      reference: "assigned $400.00", bar: "25%",
+    };
+    expect(await onScreen()).toEqual(november);
+    for (const name of order) {
+      await act(async () => answer[name]());
+      expect(await onScreen()).toEqual(november);
+    }
+  });
+
   // R-200, D-62, E6: a reload that fails after a run is one toast, never a rejection.
   it.each([
     ["the accounts", ["listAccounts"]],
