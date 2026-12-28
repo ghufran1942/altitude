@@ -1,5 +1,7 @@
 //! Transaction and payee apply (effectful). Writes on the run's connection (ST-26).
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -24,6 +26,8 @@ pub struct TransactionStats {
     pub deleted: u32,
     /// Split records written, new or updated.
     pub splits_upserted: u32,
+    /// Parts removed because they have no link and the run brings parts for their row (R-213).
+    pub splits_deleted: u32,
     /// Split records not written because their parent has no link, no row, or a row of a kind
     /// other than `normal` (R-193, D-58).
     pub splits_skipped: u32,
@@ -44,7 +48,8 @@ struct LinkedIds {
 /// D-32), then applies the transaction deletes (R-077), then inserts or updates each transaction
 /// record through its link (R-074, D-19). The deletes come first, so that a delete of one side of
 /// a pair does not remove the row of the live side (R-188, D-54). The split records come last,
-/// because their parents can be new in the same run (R-078).
+/// because their parents can be new in the same run (R-078). Before the first of them is written,
+/// the parts without a link of all their parents are deleted (R-213, D-64).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
@@ -92,14 +97,22 @@ pub async fn apply(
             None => stats.skipped += 1,
         }
     }
+    let mut parents = HashSet::new();
+    let mut splits_with_parent = Vec::new();
     for split in &changes.splits {
         match split_parent(&mut *conn, user, split).await? {
             Some(parent) => {
-                upsert_split(&mut *conn, user, split, parent).await?;
-                stats.splits_upserted += 1;
+                if parents.insert(parent) {
+                    stats.splits_deleted += delete_unlinked_parts(&mut *conn, user, parent).await?;
+                }
+                splits_with_parent.push((split, parent));
             }
             None => stats.splits_skipped += 1,
         }
+    }
+    for (split, parent) in splits_with_parent {
+        upsert_split(&mut *conn, user, split, parent).await?;
+        stats.splits_upserted += 1;
     }
     Ok(stats)
 }
@@ -354,6 +367,28 @@ async fn split_parent(
         .bind(TxKind::Normal.as_str())
         .fetch_optional(&mut *conn)
         .await
+}
+
+/// Deletes the parts of a row that no link names and returns their number (R-213, D-64). An edit
+/// in Altitude gives each part a new id (D-65), so the parts of the run would count twice beside
+/// them. The links of parts that are gone stay: they tell the mapping that the YNAB id is a split
+/// part (D-72, A153).
+async fn delete_unlinked_parts(
+    conn: &mut PgConnection,
+    user: Uuid,
+    parent: Uuid,
+) -> Result<u32, sqlx::Error> {
+    let result = sqlx::query(
+        "delete from transaction_splits p where p.user_id = $1 and p.transaction_id = $2 \
+         and not exists (select 1 from ynab_links l \
+         where l.user_id = $1 and l.kind = $3 and l.altitude_id = p.id)",
+    )
+    .bind(user)
+    .bind(parent)
+    .bind(LinkKind::Subtransaction.as_str())
+    .execute(&mut *conn)
+    .await?;
+    Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
 }
 
 /// Updates the part linked to the record, or inserts one when no link names a part that exists
