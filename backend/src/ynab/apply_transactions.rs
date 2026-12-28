@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::ynab::apply::{link_get, link_set};
 use crate::ynab::map_transactions::{
-    PairSide, SplitRecord, TransactionChanges, TransactionRecord, TxKind,
+    PairSide, PayeeRecord, SplitRecord, TransactionChanges, TransactionRecord, TxKind,
 };
 use crate::ynab::model::LinkKind;
 
@@ -54,16 +54,23 @@ struct LinkedIds {
 /// D-32), then applies the transaction deletes (R-077), then inserts or updates each transaction
 /// record through its link (R-074, D-19). The deletes come first, so that a delete of one side of
 /// a pair does not remove the row of the live side (R-188, D-54). Then come the split deletes
-/// (R-079). The split records come last, because their parents can be new in the same run (R-078).
+/// (R-079). The split records follow, because their parents can be new in the same run (R-078).
 /// Before the first of them is written, the parts without a link of all their parents are deleted
-/// (R-213, D-64). At the end the split sums that differ from their row are counted (R-061).
+/// (R-213, D-64). Then each payee whose cached name the run changed gets its new name on its
+/// linked rows and parts (R-080, R-188); a payee that was not in the cache renames nothing. At
+/// the end the split sums that differ from their row are counted (R-061).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
     changes: &TransactionChanges,
 ) -> Result<TransactionStats, sqlx::Error> {
     let mut stats = TransactionStats::default();
+    let mut renamed_payees = Vec::new();
     for payee in &changes.payees {
+        // The upsert overwrites the cached name, so the names are compared before it.
+        if cached_name_differs(&mut *conn, user, payee).await? {
+            renamed_payees.push(payee);
+        }
         sqlx::query(
             "insert into ynab_payees (user_id, ynab_id, name) values ($1, $2, $3) \
              on conflict (user_id, ynab_id) do update set name = excluded.name",
@@ -123,8 +130,61 @@ pub async fn apply(
         upsert_split(&mut *conn, user, split, parent).await?;
         stats.splits_upserted += 1;
     }
+    for payee in renamed_payees {
+        rename_payee(&mut *conn, user, payee).await?;
+    }
     stats.split_sum_mismatches = split_sum_mismatches(&mut *conn, user).await?;
     Ok(stats)
+}
+
+/// Whether the cache holds the payee with another name (R-080, D-32); `false` when it does not hold
+/// the payee.
+async fn cached_name_differs(
+    conn: &mut PgConnection,
+    user: Uuid,
+    payee: &PayeeRecord,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select exists (select 1 from ynab_payees \
+         where user_id = $1 and ynab_id = $2 and name <> $3)",
+    )
+    .bind(user)
+    .bind(&payee.ynab_id)
+    .bind(&payee.name)
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// Writes the name of a payee to each transaction and part whose link has the payee id (R-080,
+/// D-32).
+async fn rename_payee(
+    conn: &mut PgConnection,
+    user: Uuid,
+    payee: &PayeeRecord,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update transactions set payee = $4 where user_id = $1 and id in \
+         (select altitude_id from ynab_links \
+         where user_id = $1 and kind = $2 and payee_ynab_id = $3)",
+    )
+    .bind(user)
+    .bind(LinkKind::Transaction.as_str())
+    .bind(&payee.ynab_id)
+    .bind(&payee.name)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "update transaction_splits set payee = $4 where user_id = $1 and id in \
+         (select altitude_id from ynab_links \
+         where user_id = $1 and kind = $2 and payee_ynab_id = $3)",
+    )
+    .bind(user)
+    .bind(LinkKind::Subtransaction.as_str())
+    .bind(&payee.ynab_id)
+    .bind(&payee.name)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Counts the rows of the user with a transaction link and at least one part whose parts' sum

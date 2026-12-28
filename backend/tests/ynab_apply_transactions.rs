@@ -1,19 +1,22 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
 //! R-188, R-189, R-190, R-191, R-192), split upserts (R-078, R-193) and the parts without a link
 //! (R-213, R-223), split deletes (R-079), the parts of a row of another kind (R-194) and the
-//! count of split sums that differ (R-061).
+//! count of split sums that differ (R-061), payee renames (R-080, R-188), a second apply (R-081)
+//! and a failed run (R-085).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
+mod fake_ynab;
 
-use altitude_backend::config::YnabConfig;
+use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::ynab::apply::{link_set, load_known};
 use altitude_backend::ynab::apply_transactions::{apply, TransactionStats};
 use altitude_backend::ynab::map_transactions::{
     PairSide, PayeeRecord, SplitRecord, TransactionChanges, TransactionRecord, TxKind,
 };
-use altitude_backend::ynab::model::LinkKind;
-use altitude_backend::ynab::sync::status;
+use altitude_backend::ynab::model::{LinkKind, SyncMode};
+use altitude_backend::ynab::sync::{run_sync, status, SyncError};
+use fake_ynab::FakeYnab;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1504,5 +1507,211 @@ async fn split_sum_mismatches_counts_only_linked_rows_of_the_user_with_parts() {
     linked_row(&pool, user, account, &["o"], &over).await;
     assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 2);
     assert_eq!(run(&pool, other, &none).await.split_sum_mismatches, 1);
+    guard.drop_db(pool).await;
+}
+
+/// The payee texts of all transactions and parts of all users, as sorted `table amount payee`.
+async fn payee_texts(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "select concat_ws(' ', 'row', amount_cents, coalesce(payee, '-')) from transactions \
+         union all select concat_ws(' ', 'part', amount_cents, coalesce(payee, '-')) \
+         from transaction_splits order by 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn paid(ynab_id: &str, amount_cents: i64, payee: &str, payee_id: &str) -> TransactionRecord {
+    TransactionRecord {
+        amount_cents,
+        payee: Some(payee.into()),
+        payee_ynab_id: Some(payee_id.into()),
+        ..record(ynab_id, "a1")
+    }
+}
+
+fn paid_part(ynab_id: &str, parent: &str, amount_cents: i64, payee_id: &str) -> SplitRecord {
+    SplitRecord {
+        amount_cents,
+        payee: Some("Shop".into()),
+        payee_ynab_id: Some(payee_id.into()),
+        ..split(ynab_id, parent)
+    }
+}
+
+// R-080, D-3, D-32, ST-25: a changed name, also an empty one, reaches each transaction and part
+// linked to the payee id, and no other. An unchanged name or a payee delete keeps the text.
+#[tokio::test]
+async fn a_changed_payee_name_updates_linked_transactions_and_parts() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    for (owner, amount_cents) in [(other, -90), (user, -10)] {
+        named(&pool, owner, LinkKind::Account, "a1").await;
+        let changes = TransactionChanges {
+            upserts: vec![paid("t1", amount_cents, "Shop", "p1")],
+            ..payees(&[("p1", "Shop")], &[])
+        };
+        run(&pool, owner, &changes).await;
+    }
+    let changes = TransactionChanges {
+        upserts: vec![paid("t2", -20, "Shop", "p1"), paid("t3", -30, "Shop", "p2")],
+        splits: vec![
+            paid_part("s1", "t3", -1, "p1"),
+            paid_part("s2", "t3", -2, "p2"),
+        ],
+        ..Default::default()
+    };
+    run(&pool, user, &changes).await;
+    sqlx::query(
+        "insert into transactions (user_id, account_id, date, amount_cents, payee) \
+         select user_id, account_id, date, -40, 'Shop' from transactions \
+         where user_id = $1 and amount_cents = -10",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let texts = |name: &str| {
+        [
+            "part -1 *",
+            "part -2 Shop",
+            "row -10 *",
+            "row -20 *",
+            "row -30 Shop",
+            "row -40 Shop",
+            "row -90 Shop",
+        ]
+        .map(|row| row.replace('*', name))
+    };
+    run(&pool, user, &payees(&[("p1", "Shop & Co")], &[])).await;
+    assert_eq!(payee_texts(&pool).await, texts("Shop & Co"));
+    sqlx::query("update transactions set payee = 'Mine' where amount_cents = -20")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, user, &payees(&[("p1", "Shop & Co")], &[])).await;
+    assert_eq!(linked(&pool, user, "t2").await.1["payee"], "Mine");
+    run(&pool, user, &payees(&[("p1", "")], &[])).await;
+    assert_eq!(payee_texts(&pool).await, texts(""));
+    run(&pool, user, &payees(&[], &["p1"])).await;
+    assert_eq!(payee_texts(&pool).await, texts(""));
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-080, R-081, D-54, A95, ST-27: the renames come after the transaction and split
+// upserts, so a new row and a new part with the old text show the new name, and a row that
+// leaves the payee in the run keeps the text of its record. A second apply of an export's change
+// set, which holds the new name, changes nothing.
+#[tokio::test]
+async fn payee_renames_are_applied_after_the_split_upserts() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let seed = TransactionChanges {
+        upserts: vec![
+            paid("old", -10, "Shop", "p1"),
+            paid("moved", -20, "Shop", "p1"),
+            paid("u", -30, "Shop", "p1"),
+        ],
+        ..payees(&[("p1", "Shop"), ("p9", "Gone")], &[])
+    };
+    run(&pool, user, &seed).await;
+    let mut changes = TransactionChanges {
+        deletes: vec!["u".into()],
+        upserts: vec![
+            paid("moved", -20, "Cafe", "p2"),
+            paid("t1", -40, "Shop", "p1"),
+        ],
+        splits: vec![paid_part("s1", "t1", -1, "p1")],
+        ..payees(&[("p1", "Shop & Co"), ("p2", "Cafe")], &["p9"])
+    };
+    run(&pool, user, &changes).await;
+    let expected = [
+        "part -1 Shop & Co",
+        "row -10 Shop & Co",
+        "row -20 Cafe",
+        "row -40 Shop & Co",
+    ];
+    assert_eq!(payee_texts(&pool).await, expected);
+    changes.upserts[1].payee = Some("Shop & Co".into());
+    changes.splits[0].payee = Some("Shop & Co".into());
+    run(&pool, user, &changes).await;
+    let once = everything(&pool).await;
+    run(&pool, user, &changes).await;
+    assert_eq!(everything(&pool).await, once);
+    assert_eq!(payee_texts(&pool).await, expected);
+    guard.drop_db(pool).await;
+}
+
+// R-085, R-080, A8, D-9: a run that fails at the 3rd transaction insert or at the payee rename
+// leaves rows, links, payees and `server_knowledge` as they were and stores the error. The same
+// delta without the trigger renames the payee.
+#[tokio::test]
+async fn a_failed_run_leaves_no_row_and_no_rename() {
+    let (pool, guard, user) = setup().await;
+    let body = include_str!("fixtures/ynab/plan_small.json");
+    let first = FakeYnab::start(200, body).await;
+    let mut delta: Value = serde_json::from_str(body).unwrap();
+    delta["data"]["server_knowledge"] = json!(43);
+    let plan = &mut delta["data"]["plan"];
+    plan["payees"][0]["name"] = json!("Shop & Co");
+    let tx = plan["transactions"][0].clone();
+    plan["transactions"] = ["n1", "n2", "n3"]
+        .map(|id| {
+            let mut new = tx.clone();
+            new["id"] = json!(id);
+            new
+        })
+        .to_vec()
+        .into();
+    let next = FakeYnab::start(200, &delta.to_string()).await;
+    let config = |fake: &FakeYnab| YnabConfig {
+        token: Secret::new("tok"),
+        user_email: "a@example.com".to_string(),
+        plan_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
+        interval_minutes: 30,
+        base_url: fake.url(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    run_sync(&pool, &config(&first), user, SyncMode::Replace)
+        .await
+        .unwrap();
+    let state = "select server_knowledge, last_status, last_error from ynab_sync_state";
+    type State = (i64, String, Option<String>);
+    let before = everything(&pool).await;
+    sqlx::raw_sql(
+        "create sequence inserts;
+         create function boom() returns trigger language plpgsql as
+           $$ begin
+             if tg_op = 'UPDATE' or nextval('inserts') = 3 then raise exception 'boom'; end if;
+             return new;
+           end $$;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for trigger in [
+        "before insert on transactions for each row",
+        "before update on transactions for each row when (old.payee is distinct from new.payee)",
+    ] {
+        let sql = format!("create trigger boom {trigger} execute function boom()");
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+        let err = run_sync(&pool, &config(&next), user, SyncMode::Delta)
+            .await
+            .expect_err(trigger);
+        assert!(matches!(err, SyncError::Db(_)), "{err:?}");
+        assert_eq!(everything(&pool).await, before, "{trigger}");
+        let found: State = sqlx::query_as(state).fetch_one(&pool).await.unwrap();
+        assert_eq!(found, (42, "error".into(), Some(err.to_string())));
+        assert!(err.to_string().contains("boom"), "{err}");
+        let drop = sqlx::query("drop trigger boom on transactions");
+        drop.execute(&pool).await.unwrap();
+    }
+    run_sync(&pool, &config(&next), user, SyncMode::Delta)
+        .await
+        .unwrap();
+    assert_eq!(payee_texts(&pool).await, ["row -22 Shop & Co"; 4]);
+    let found: State = sqlx::query_as(state).fetch_one(&pool).await.unwrap();
+    assert_eq!(found, (43, "ok".into(), None));
     guard.drop_db(pool).await;
 }
