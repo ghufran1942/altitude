@@ -6,7 +6,7 @@ mod common;
 use altitude_backend::config::YnabConfig;
 use altitude_backend::ynab::apply::link_set;
 use altitude_backend::ynab::apply_months::apply;
-use altitude_backend::ynab::map_months::{AllocationRecord, MonthChanges};
+use altitude_backend::ynab::map_months::{AllocationDelete, AllocationRecord, MonthChanges};
 use altitude_backend::ynab::model::{LinkKind, Month};
 use altitude_backend::ynab::sync::status;
 use serde_json::{json, Value};
@@ -96,6 +96,20 @@ fn upserts(records: &[(&str, &str, i64)]) -> MonthChanges {
                 month: month(m),
                 category_ynab_id: id.to_string(),
                 amount_cents: *cents,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// A change set of delete records `(month, category id)`.
+fn deletes(records: &[(&str, &str)]) -> MonthChanges {
+    MonthChanges {
+        deletes: records
+            .iter()
+            .map(|(m, id)| AllocationDelete {
+                month: month(m),
+                category_ynab_id: id.to_string(),
             })
             .collect(),
         ..Default::default()
@@ -217,5 +231,101 @@ async fn stored_report_without_month_counters_reads_as_zero() {
     let report = last_run.and_then(|run| run.report).unwrap();
     let months = serde_json::to_value(report.stats.months).unwrap();
     assert_eq!(months, counts(0, 0, 0));
+    guard.drop_db(pool).await;
+}
+
+// R-072, D-20, A19: a delete record removes `(user, month, envelope)` of the linked envelope only.
+// The same category id of another user keeps its row. Upserts of the same change set apply too.
+#[tokio::test]
+async fn delete_records_remove_only_the_named_allocation() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let food = linked(&pool, user, LinkKind::Category, "c1", "Food").await;
+    let rent = linked(&pool, user, LinkKind::Category, "c2", "Rent").await;
+    let theirs = linked(&pool, other, LinkKind::Category, "c1", "Theirs").await;
+    allocate(&pool, user, "2026-03", food, 25000).await;
+    allocate(&pool, user, "2026-04", food, 100).await;
+    allocate(&pool, user, "2026-03", rent, 200).await;
+    allocate(&pool, other, "2026-03", theirs, 700).await;
+
+    let changes = MonthChanges {
+        upserts: upserts(&[("2026-04", "c2", 300)]).upserts,
+        ..deletes(&[("2026-03", "c1")])
+    };
+    assert_eq!(run(&pool, user, &changes).await, counts(1, 1, 0));
+    assert_eq!(
+        allocations(&pool, user).await,
+        rows(&[
+            ("2026-03", "Rent", 200),
+            ("2026-04", "Food", 100),
+            ("2026-04", "Rent", 300),
+        ])
+    );
+    assert_eq!(
+        allocations(&pool, other).await,
+        rows(&[("2026-03", "Theirs", 700)])
+    );
+    guard.drop_db(pool).await;
+}
+
+// R-072, ST-25: a delete record without an envelope link removes nothing and adds 1 to `skipped`.
+// R-073: the allocation of an envelope without a YNAB link stays.
+#[tokio::test]
+async fn delete_records_without_an_envelope_link_are_skipped() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    linked(&pool, user, LinkKind::CategoryGroup, "g1", "Group id").await;
+    let theirs = linked(&pool, other, LinkKind::Category, "c2", "Theirs").await;
+    allocate(&pool, other, "2026-03", theirs, 700).await;
+    let manual = envelope(&pool, user, "Manual").await;
+    allocate(&pool, user, "2026-03", manual, 9900).await;
+
+    let changes = deletes(&[("2026-03", "c404"), ("2026-03", "g1"), ("2026-03", "c2")]);
+    assert_eq!(run(&pool, user, &changes).await, counts(0, 0, 3));
+    assert_eq!(
+        allocations(&pool, user).await,
+        rows(&[("2026-03", "Manual", 9900)])
+    );
+    assert_eq!(
+        allocations(&pool, other).await,
+        rows(&[("2026-03", "Theirs", 700)])
+    );
+    guard.drop_db(pool).await;
+}
+
+// R-072, D-20: a month delete removes that month's allocations of every YNAB-linked envelope.
+// R-073, D-19: the manual envelope's 9900, other months and other users stay.
+// `allocations_deleted` counts removed rows: 2 of 2026-03, 1 of 2026-05, none of 2026-06. A delete
+// record of a linked envelope without an allocation (`c2` in 2026-04) counts 0 and is not skipped.
+#[tokio::test]
+async fn month_delete_removes_allocations_of_linked_envelopes_only() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let food = linked(&pool, user, LinkKind::Category, "c1", "Food").await;
+    let rent = linked(&pool, user, LinkKind::Category, "c2", "Rent").await;
+    let theirs = linked(&pool, other, LinkKind::Category, "c1", "Theirs").await;
+    let manual = envelope(&pool, user, "Manual").await;
+    for month in ["2026-03", "2026-04", "2026-05"] {
+        allocate(&pool, user, month, food, 100).await;
+    }
+    allocate(&pool, user, "2026-03", rent, 200).await;
+    allocate(&pool, user, "2026-03", manual, 9900).await;
+    allocate(&pool, other, "2026-03", theirs, 700).await;
+
+    let changes = MonthChanges {
+        deleted_months: vec![month("2026-03"), month("2026-05"), month("2026-06")],
+        ..deletes(&[("2026-04", "c2")])
+    };
+    assert_eq!(run(&pool, user, &changes).await, counts(0, 3, 0));
+    // Nothing is left to remove.
+    assert_eq!(run(&pool, user, &changes).await, counts(0, 0, 0));
+    assert_eq!(
+        allocations(&pool, user).await,
+        rows(&[("2026-03", "Manual", 9900), ("2026-04", "Food", 100)])
+    );
+    assert_eq!(
+        allocations(&pool, other).await,
+        rows(&[("2026-03", "Theirs", 700)])
+    );
     guard.drop_db(pool).await;
 }
