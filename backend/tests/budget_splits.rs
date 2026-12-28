@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::cell::Cell;
+
 use common::{spawn, token, TestApp};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -930,5 +932,78 @@ async fn account_history_has_split_rows_with_a_transfer_part_to_the_account() {
         let expected = by_id(expected.iter().map(|&r| r.clone()).collect());
         assert_eq!(rows, expected, "{query}");
     }
+    app.cleanup().await;
+}
+
+// R-222 (D-15, A86, E4, E5): of two updates of one split row, the second waits
+// for the first and is checked on the row and the parts that the first wrote.
+// The first update is a second connection that holds its change until the
+// database shows that the `PATCH` waits for it.
+#[tokio::test]
+async fn a_second_update_of_a_split_row_waits_and_is_checked_on_the_first() {
+    let app = spawn().await;
+    let t = user(&app, "a@example.com").await;
+    let account = id_of(&app, &t, "/api/accounts", "Main").await;
+    let body = split_body(&account, parts_of(&[-6000, -4000]));
+    let row = create(&app, &t, TX, body).await;
+
+    let mut first = app.pool.begin().await.unwrap();
+    let first_pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+    for sql in [
+        "update transactions set amount_cents = -9000 where id = $1::uuid",
+        "update transaction_splits set amount_cents = -5000
+         where transaction_id = $1::uuid and amount_cents = -6000",
+    ] {
+        let done = sqlx::query(sql)
+            .bind(row["id"].as_str().unwrap())
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{sql}");
+    }
+
+    let patch = json!({"amount_cents": -10000});
+    let ended = Cell::new(false);
+    let second = async {
+        let answer = update(&app, &t, &row, &patch).await;
+        ended.set(true);
+        answer
+    };
+    // Commits when a session waits for the first connection, or when the `PATCH`
+    // has ended without a wait. True in the first case.
+    let release = async {
+        let mut waited = false;
+        while !waited && !ended.get() {
+            waited = sqlx::query_scalar(
+                "select exists (select 1 from pg_locks
+                 where not granted and $1 = any(pg_blocking_pids(pid)))",
+            )
+            .bind(first_pid)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+        }
+        first.commit().await.unwrap();
+        waited
+    };
+    let (answer, waited) = tokio::join!(second, release);
+
+    assert_eq!(
+        answer,
+        (StatusCode::BAD_REQUEST, json!({"error": SUM})),
+        "waited: {waited}"
+    );
+    assert!(waited, "the PATCH did not wait for the first update");
+    let after = stored(&app, &t, &row).await;
+    assert_eq!(after["amount_cents"], json!(-9000), "{after}");
+    assert_eq!(
+        take_ids(&after).0,
+        json!([shown(0, -5000), shown(1, -4000)]),
+        "{after}"
+    );
+    assert_eq!(counts(&app).await, (1, 2));
     app.cleanup().await;
 }
