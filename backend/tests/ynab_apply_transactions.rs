@@ -1,17 +1,22 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
-//! R-188, R-189, R-190, R-191, R-192).
+//! R-188, R-189, R-190, R-191, R-192), split upserts (R-078, R-193) and the parts without a link
+//! (R-213, R-223), split deletes (R-079), the parts of a row of another kind (R-194) and the
+//! count of split sums that differ (R-061), payee renames (R-080, R-188), a second apply (R-081)
+//! and a failed run (R-085).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
+mod fake_ynab;
 
-use altitude_backend::config::YnabConfig;
-use altitude_backend::ynab::apply::link_set;
+use altitude_backend::config::{Secret, YnabConfig};
+use altitude_backend::ynab::apply::{link_set, load_known};
 use altitude_backend::ynab::apply_transactions::{apply, TransactionStats};
 use altitude_backend::ynab::map_transactions::{
-    PairSide, PayeeRecord, TransactionChanges, TransactionRecord, TxKind,
+    PairSide, PayeeRecord, SplitRecord, TransactionChanges, TransactionRecord, TxKind,
 };
-use altitude_backend::ynab::model::LinkKind;
-use altitude_backend::ynab::sync::status;
+use altitude_backend::ynab::model::{LinkKind, SyncMode};
+use altitude_backend::ynab::sync::{run_sync, status, SyncError};
+use fake_ynab::FakeYnab;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -148,6 +153,7 @@ async fn stored_report_without_transaction_counters_reads_as_zero() {
     let report = last_run.and_then(|run| run.report).unwrap();
     let stats = report.stats.transactions;
     assert_eq!((stats.payees_upserted, stats.payees_deleted), (0, 0));
+    assert_eq!((stats.splits_upserted, stats.splits_skipped), (0, 0));
     guard.drop_db(pool).await;
 }
 
@@ -371,6 +377,8 @@ fn absent_record_counters_read_as_zero() {
     let stats: TransactionStats = serde_json::from_str("{}").unwrap();
     assert_eq!((stats.upserted, stats.skipped), (0, 0));
     assert_eq!(stats.deleted, 0);
+    assert_eq!((stats.splits_upserted, stats.splits_skipped), (0, 0));
+    assert_eq!(stats.splits_deleted, 0);
 }
 
 /// A row of the user with a transaction link per id and one split part per entry of `parts`,
@@ -882,5 +890,828 @@ async fn the_other_side_alone_leaves_payee_note_and_cleared() {
             assert_eq!(got, expected, "{name}, link {id}");
         }
     }
+    guard.drop_db(pool).await;
+}
+
+fn split(ynab_id: &str, parent: &str) -> SplitRecord {
+    SplitRecord {
+        ynab_id: ynab_id.into(),
+        parent_ynab_id: parent.into(),
+        amount_cents: -625,
+        category_ynab_id: None,
+        transfer_account_ynab_id: None,
+        payee: None,
+        payee_ynab_id: None,
+        note: None,
+        sort_hint: None,
+    }
+}
+
+/// Applies the records and parts in one run; returns `(splits_upserted, splits_skipped)`.
+async fn apply_parts(
+    pool: &PgPool,
+    user: Uuid,
+    upserts: &[TransactionRecord],
+    splits: &[SplitRecord],
+) -> (u32, u32) {
+    let changes = TransactionChanges {
+        upserts: upserts.to_vec(),
+        splits: splits.to_vec(),
+        ..Default::default()
+    };
+    let stats = run(pool, user, &changes).await;
+    assert_eq!(stats.upserted as usize, upserts.len());
+    (stats.splits_upserted, stats.splits_skipped)
+}
+
+/// The part linked to a subtransaction id: its id, and its columns with the link's payee id.
+async fn part(pool: &PgPool, user: Uuid, ynab_id: &str) -> (Uuid, Value) {
+    sqlx::query_as(
+        "select s.id, to_jsonb(s) - '{id,user_id,created_at}'::text[] \
+           || jsonb_build_object('payee_ynab_id', l.payee_ynab_id) \
+         from ynab_links l \
+           join transaction_splits s on s.id = l.altitude_id and s.user_id = l.user_id \
+         where l.user_id = $1 and l.kind = 'subtransaction' and l.ynab_id = $2",
+    )
+    .bind(user)
+    .bind(ynab_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// R-078, D-19, D-33: a split record writes every field of a part under the row linked to its
+// parent, then updates that part through its own link. An unlinked category or transfer account
+// gives none. The link holds the payee id.
+#[tokio::test]
+async fn split_records_insert_and_update_parts_through_links() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let a2 = named(&pool, user, LinkKind::Account, "a2").await;
+    let food = named(&pool, user, LinkKind::Category, "c1").await;
+    let full = SplitRecord {
+        category_ynab_id: Some("c1".into()),
+        transfer_account_ynab_id: Some("a2".into()),
+        payee: Some("Café".into()),
+        payee_ynab_id: Some("p9".into()),
+        note: Some("".into()),
+        ..split("s1", "t1")
+    };
+    let counts = apply_parts(&pool, user, &[record("t1", "a1")], &[full]).await;
+    assert_eq!(counts, (1, 0));
+    let parent = linked(&pool, user, "t1").await.0;
+    let made = part(&pool, user, "s1").await;
+    let expected = json!({"transaction_id": parent, "amount_cents": -625, "envelope_id": food,
+        "transfer_account_id": a2, "payee": "Café", "note": "", "sort_order": 0,
+        "payee_ynab_id": "p9"});
+    assert_eq!(made.1, expected);
+
+    let bare = SplitRecord {
+        amount_cents: 300,
+        category_ynab_id: Some("zz".into()),
+        transfer_account_ynab_id: Some("zz".into()),
+        ..split("s1", "t1")
+    };
+    assert_eq!(apply_parts(&pool, user, &[], &[bare]).await, (1, 0));
+    let expected = json!({"transaction_id": parent, "amount_cents": 300, "envelope_id": null,
+        "transfer_account_id": null, "payee": null, "note": null, "sort_order": 0,
+        "payee_ynab_id": null});
+    assert_eq!(part(&pool, user, "s1").await, (made.0, expected));
+    guard.drop_db(pool).await;
+}
+
+// R-078, D-56, A98: a new part gets the highest `sort_order` of its parent's parts (-1 with none)
+// + 1 in export order, an existing part keeps its own, and `sort_hint` is not read. A part
+// deleted in SQL is made again. Another user's parts with the same ids stay (ST-25).
+#[tokio::test]
+async fn parts_keep_their_order_and_new_parts_go_last() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    named(&pool, other, LinkKind::Account, "a1").await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let parents = [record("t1", "a1"), record("t2", "a1")];
+    apply_parts(&pool, other, &parents[..1], &[split("s1", "t1")]).await;
+    let theirs = part(&pool, other, "s1").await;
+    let hinted = |id, parent, hint| SplitRecord {
+        sort_hint: Some(hint),
+        ..split(id, parent)
+    };
+    let order = |id| {
+        let pool = &pool;
+        async move { part(pool, user, id).await.1["sort_order"].clone() }
+    };
+
+    let first = [
+        hinted("s1", "t1", 9),
+        hinted("u1", "t2", 9),
+        hinted("s2", "t1", 3),
+    ];
+    assert_eq!(apply_parts(&pool, user, &parents, &first).await, (3, 0));
+    assert_eq!(
+        (order("s1").await, order("s2").await, order("u1").await),
+        (json!(0), json!(1), json!(0))
+    );
+
+    let changed = SplitRecord {
+        amount_cents: -100,
+        ..hinted("s2", "t1", 0)
+    };
+    let counts = apply_parts(&pool, user, &[], &[changed]).await;
+    assert_eq!(counts, (1, 0));
+    assert_eq!(order("s2").await, 1);
+    assert_eq!(part(&pool, user, "s2").await.1["amount_cents"], -100);
+
+    let more = [hinted("s2", "t1", 0), hinted("s3", "t1", 0)];
+    assert_eq!(apply_parts(&pool, user, &[], &more).await, (2, 0));
+    assert_eq!((order("s2").await, order("s3").await), (json!(1), json!(2)));
+
+    let lost = part(&pool, user, "s1").await.0;
+    sqlx::query("delete from transaction_splits where id = $1")
+        .bind(lost)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let again = [split("s1", "t1")];
+    assert_eq!(apply_parts(&pool, user, &[], &again).await, (1, 0));
+    assert_ne!(part(&pool, user, "s1").await.0, lost);
+    assert_eq!(order("s1").await, 3);
+    assert_eq!(part(&pool, other, "s1").await, theirs);
+    guard.drop_db(pool).await;
+}
+
+// R-193, R-073, D-33, D-58, A99, ST-28: a part whose parent has no link of this user, no row, or
+// a row of kind `transfer` or `starting` is skipped and counted. Nothing changes, also not a
+// manual transaction with parts. A good part of the same run is stored.
+#[tokio::test]
+async fn parts_without_a_normal_parent_are_skipped_and_counted() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    linked_row(&pool, other, theirs, &["t404"], &[]).await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    linked_row(&pool, user, account, &[], &[None, None]).await;
+    let gone = linked_row(&pool, user, account, &["g"], &[]).await;
+    sqlx::query("delete from transactions where id = $1")
+        .bind(gone[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pair = transfer("a", Some("b"), "a1");
+    let starting = TransactionRecord {
+        kind: TxKind::Starting,
+        ..record("r", "a1")
+    };
+    let rows = [pair, starting, record("n", "a1")];
+    upsert(&pool, user, &rows).await;
+
+    let before = everything(&pool).await;
+    // Parent id, and the number of its parts in the change set.
+    for (parent, count) in [("t404", 1), ("g", 1), ("a", 2), ("r", 1), ("b", 1)] {
+        let parts: Vec<SplitRecord> = (0..count)
+            .map(|n| split(&format!("s{n}"), parent))
+            .collect();
+        let counts = apply_parts(&pool, user, &[], &parts).await;
+        assert_eq!(counts, (0, count), "parent {parent}");
+        assert_eq!(everything(&pool).await, before, "parent {parent}");
+    }
+    // The transfer record and its 2 parts in one change set: the row stays with its amount.
+    let parts = [split("s1", "a"), split("s2", "a")];
+    assert_eq!(apply_parts(&pool, user, &rows[..1], &parts).await, (0, 2));
+    assert_eq!(everything(&pool).await, before);
+
+    let mixed = [split("s1", "t404"), split("s2", "n")];
+    assert_eq!(apply_parts(&pool, user, &[], &mixed).await, (1, 1));
+    let parent = linked(&pool, user, "n").await.0;
+    assert_eq!(
+        part(&pool, user, "s2").await.1["transaction_id"],
+        json!(parent)
+    );
+    guard.drop_db(pool).await;
+}
+
+/// The ids of the parts of a row, by `sort_order`.
+async fn part_ids(pool: &PgPool, row: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "select id from transaction_splits where transaction_id = $1 order by sort_order, id",
+    )
+    .bind(row)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn delete_by_id(pool: &PgPool, table: &str, id: Uuid) {
+    let sql = format!("delete from {table} where id = $1");
+    sqlx::query(&sql).bind(id).execute(pool).await.unwrap();
+}
+
+/// Applies a change set; returns `(splits_deleted, splits_upserted, splits_skipped)`.
+async fn part_counts(pool: &PgPool, user: Uuid, changes: &TransactionChanges) -> (u32, u32, u32) {
+    let s = run(pool, user, changes).await;
+    (s.splits_deleted, s.splits_upserted, s.splits_skipped)
+}
+
+// R-213, R-073, D-64, A118, A153, ST-25: parts for a row replace its parts without a link, which
+// are deleted before the upserts and counted. The same change set again deletes nothing. Parts
+// without a link of other rows and of another user stay.
+#[tokio::test]
+async fn parts_of_a_run_replace_the_parts_without_a_link() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), Some("s2"), None, None];
+    let made = linked_row(&pool, user, account, &["t1"], &parts).await;
+    delete_by_id(&pool, "transaction_splits", made[1]).await;
+    delete_by_id(&pool, "transaction_splits", made[2]).await;
+    let kept = [
+        linked_row(&pool, user, account, &["t2"], &[None]).await,
+        linked_row(&pool, user, account, &[], &[None]).await,
+        linked_row(&pool, other, theirs, &["t1"], &[None, None]).await,
+    ];
+
+    let amount = |id, amount_cents| SplitRecord {
+        amount_cents,
+        ..split(id, "t1")
+    };
+    let changes = TransactionChanges {
+        upserts: vec![record("t1", "a1")],
+        splits: vec![amount("s1", -700), amount("s2", -550)],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (2, 2, 0));
+    let s1 = part(&pool, user, "s1").await;
+    let s2 = part(&pool, user, "s2").await;
+    for (got, amount_cents, sort_order) in [(&s1, -700, 0), (&s2, -550, 1)] {
+        assert_eq!(got.1["transaction_id"], json!(made[0]));
+        assert_eq!(got.1["amount_cents"], amount_cents);
+        assert_eq!(got.1["sort_order"], sort_order);
+    }
+    assert_eq!(part_ids(&pool, made[0]).await, vec![s1.0, s2.0]);
+
+    assert_eq!(part_counts(&pool, user, &changes).await, (0, 2, 0));
+    assert_eq!(part_ids(&pool, made[0]).await, vec![s1.0, s2.0]);
+    for row in kept {
+        let mut expected = row[1..].to_vec();
+        expected.sort();
+        assert_eq!(part_ids(&pool, row[0]).await, expected);
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-213, A153: a part record alone, its row not among the upserts, keeps the linked part, deletes
+// the part without a link and leaves the link of a part that is gone.
+#[tokio::test]
+async fn a_part_record_alone_keeps_its_part_and_the_links_of_gone_parts() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), None, Some("s3")];
+    let made = linked_row(&pool, user, account, &["t1"], &parts).await;
+    delete_by_id(&pool, "transaction_splits", made[3]).await;
+
+    let changes = TransactionChanges {
+        splits: vec![split("s1", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (1, 1, 0));
+    assert_eq!(part_ids(&pool, made[0]).await, vec![made[1]]);
+    let links: Vec<(String, Uuid)> = sqlx::query_as(
+        "select ynab_id, altitude_id from ynab_links \
+         where kind = 'subtransaction' order by ynab_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = vec![("s1".to_string(), made[1]), ("s3".to_string(), made[3])];
+    assert_eq!(links, expected);
+    guard.drop_db(pool).await;
+}
+
+// R-213, R-073, D-58: a run that applies no part to a row leaves its parts without a link: the row
+// alone, only a split delete, or a part that is skipped because the row is a transfer.
+#[tokio::test]
+async fn parts_without_a_link_stay_when_the_run_brings_no_part_for_their_row() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), None, None];
+    let made = linked_row(&pool, user, account, &["t1"], &parts).await;
+    let pair = linked_row(&pool, user, account, &["tr"], &[None, None]).await;
+    sqlx::query("update transactions set kind = 'transfer' where id = $1")
+        .bind(pair[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = part_ids(&pool, made[0]).await;
+
+    let row_only = TransactionChanges {
+        upserts: vec![record("t1", "a1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &row_only).await, (0, 0, 0));
+    assert_eq!(part_ids(&pool, made[0]).await, before);
+
+    let skipped = TransactionChanges {
+        splits: vec![split("s9", "tr")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &skipped).await, (0, 0, 1));
+    assert_eq!(part_ids(&pool, pair[0]).await.len(), 2);
+
+    let delete_only = TransactionChanges {
+        split_deletes: vec!["s1".into()],
+        ..Default::default()
+    };
+    run(&pool, user, &delete_only).await;
+    let left = part_ids(&pool, made[0]).await;
+    assert!(left.contains(&made[2]) && left.contains(&made[3]));
+    guard.drop_db(pool).await;
+}
+
+async fn known_part_ids(pool: &PgPool, user: Uuid) -> Vec<String> {
+    let mut conn = pool.acquire().await.unwrap();
+    let known = load_known(&mut conn, user).await.unwrap();
+    let mut ids: Vec<String> = known.subtransaction_ids.into_iter().collect();
+    ids.sort();
+    ids
+}
+
+// R-223, D-72, A153, D-13: the id of a linked part stays known when the part is replaced, or its
+// row deleted, outside the sync, also after an applied change set with the row only.
+#[tokio::test]
+async fn ids_of_parts_that_are_gone_stay_known() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), Some("s2"), None, None];
+    let made = linked_row(&pool, user, account, &["t1"], &parts).await;
+    delete_by_id(&pool, "transaction_splits", made[1]).await;
+    delete_by_id(&pool, "transaction_splits", made[2]).await;
+    assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
+
+    assert_eq!(upsert(&pool, user, &[record("t1", "a1")]).await, (1, 0));
+    assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
+
+    delete_by_id(&pool, "transactions", made[0]).await;
+    assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
+    assert_eq!(upsert(&pool, user, &[record("t1", "a1")]).await, (1, 0));
+    assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
+    guard.drop_db(pool).await;
+}
+
+// R-079, R-073, A19, D-54, A153, ST-25: a split delete removes the named part and its link and
+// counts it. An unknown id and a deleted id change nothing. The link of a part that is gone is
+// removed and not counted. Every other row stays: the parent, the other parts, a transaction link
+// with the same id and another user's part with the same id.
+#[tokio::test]
+async fn split_deletes_remove_only_the_named_part_and_its_link() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), Some("s2"), None, Some("s3")];
+    linked_row(&pool, other, theirs, &["t1"], &parts).await;
+    let made = linked_row(&pool, user, account, &["t1", "s1"], &parts).await;
+    delete_by_id(&pool, "transaction_splits", made[4]).await;
+
+    let mut expected = everything(&pool).await;
+    // The id to delete, the part that goes with it, its rows and links, and the count.
+    let cases = [
+        ("s404", None, 0, 0),
+        ("s1", Some(made[1]), 2, 1),
+        ("s3", Some(made[4]), 1, 0),
+        ("s1", None, 0, 0),
+    ];
+    for (ynab_id, gone, lines, count) in cases {
+        let changes = TransactionChanges {
+            split_deletes: vec![ynab_id.into()],
+            ..Default::default()
+        };
+        let counts = part_counts(&pool, user, &changes).await;
+        assert_eq!(counts, (count, 0, 0), "delete {ynab_id}");
+        let total = expected.len();
+        if let Some(part) = gone {
+            expected.retain(|line| !line.contains(&part.to_string()));
+        }
+        assert_eq!(total - expected.len(), lines, "delete {ynab_id}");
+        assert_eq!(everything(&pool).await, expected, "delete {ynab_id}");
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-079, R-213, D-54, D-56: split deletes come before the split upserts. A new part goes
+// after the parts that stay, not after a deleted one, and a part deleted and brought by one change
+// set is made again. `splits_deleted` adds the deleted part and the part without a link.
+#[tokio::test]
+async fn split_deletes_are_applied_before_split_upserts() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let parts = [split("s1", "t1"), split("s2", "t1")];
+    apply_parts(&pool, user, &[record("t1", "a1")], &parts).await;
+    let row = linked(&pool, user, "t1").await.0;
+    let first = part(&pool, user, "s1").await.0;
+    sqlx::query(
+        "insert into transaction_splits (user_id, transaction_id, amount_cents, sort_order) \
+         values ($1, $2, -625, 5)",
+    )
+    .bind(user)
+    .bind(row)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let changes = TransactionChanges {
+        split_deletes: vec!["s2".into()],
+        splits: vec![split("s3", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (2, 1, 0));
+    let third = part(&pool, user, "s3").await;
+    assert_eq!(third.1["sort_order"], 1);
+    assert_eq!(part_ids(&pool, row).await, vec![first, third.0]);
+
+    let again = TransactionChanges {
+        split_deletes: vec!["s3".into()],
+        splits: vec![split("s3", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &again).await, (1, 1, 0));
+    let remade = part(&pool, user, "s3").await;
+    assert_ne!(remade.0, third.0);
+    assert_eq!(part_ids(&pool, row).await, vec![first, remade.0]);
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-079, D-54, A95: transaction deletes and upserts come before the split deletes, so a
+// part that went with its row is not counted again. The split upserts find a new parent.
+#[tokio::test]
+async fn transaction_changes_are_applied_before_split_changes() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let gone = linked_row(&pool, user, account, &["u"], &[Some("su")]).await;
+    linked_row(&pool, user, account, &["a"], &[]).await;
+    linked_row(&pool, user, account, &["b"], &[Some("sb")]).await;
+
+    let changes = TransactionChanges {
+        deletes: vec!["u".into()],
+        upserts: vec![transfer("a", Some("b"), "a1"), record("t1", "a1")],
+        split_deletes: vec!["su".into(), "sb".into()],
+        splits: vec![split("s1", "t1")],
+        ..Default::default()
+    };
+    let stats = run(&pool, user, &changes).await;
+    assert_eq!((stats.deleted, stats.upserted), (2, 2));
+    assert_eq!((stats.splits_deleted, stats.splits_upserted), (0, 1));
+    assert_eq!(part_ids(&pool, gone[0]).await, Vec::<Uuid>::new());
+    let parent = linked(&pool, user, "t1").await.0;
+    let made = part(&pool, user, "s1").await.0;
+    assert_eq!(part_ids(&pool, parent).await, vec![made]);
+    let left: i64 = sqlx::query_scalar("select count(*) from transactions where id = $1")
+        .bind(gone[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    guard.drop_db(pool).await;
+}
+
+// R-194, D-58, D-54, A99, ST-25: an upsert that gives an existing row kind `transfer` or
+// `starting` deletes all its parts and their links and counts the parts, also when the row is
+// found by the other id. A normal record, a skipped record and another user's parts keep theirs.
+#[tokio::test]
+async fn a_row_that_gets_another_kind_loses_its_parts_and_their_links() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let foreign = linked_row(&pool, other, theirs, &["t1"], &[Some("s1"), None]).await;
+    let pair = linked_row(&pool, user, account, &["t1"], &[Some("s1"), Some("s2")]).await;
+    let start = linked_row(&pool, user, account, &["r"], &[Some("s3"), None]).await;
+    let keyed = linked_row(&pool, user, account, &["d"], &[Some("s4")]).await;
+    let normal = linked_row(&pool, user, account, &["n"], &[Some("s5"), None]).await;
+    let unmapped = linked_row(&pool, user, account, &["z"], &[Some("s6")]).await;
+    let parts_of = |row: &[Uuid]| {
+        let mut ids = row[1..].to_vec();
+        ids.sort();
+        ids
+    };
+    let kind_of = |id| {
+        let pool = &pool;
+        async move { linked(pool, user, id).await.1["kind"].clone() }
+    };
+
+    // The split records of the row come in the same change set and are skipped.
+    let changes = TransactionChanges {
+        upserts: vec![transfer("t1", None, "a1")],
+        splits: vec![split("s1", "t1"), split("s2", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (2, 0, 2));
+    assert_eq!(kind_of("t1").await, "transfer");
+    assert_eq!(part_ids(&pool, pair[0]).await, Vec::<Uuid>::new());
+
+    let starting = TransactionRecord {
+        kind: TxKind::Starting,
+        ..record("r", "a1")
+    };
+    let changes = TransactionChanges {
+        upserts: vec![
+            starting,
+            transfer("c", Some("d"), "a1"),
+            record("n", "a1"),
+            transfer("z", None, "a-unlinked"),
+        ],
+        ..Default::default()
+    };
+    let stats = run(&pool, user, &changes).await;
+    assert_eq!((stats.upserted, stats.skipped), (3, 1));
+    assert_eq!(stats.splits_deleted, 3);
+    assert_eq!(kind_of("r").await, "starting");
+    assert_eq!(part_ids(&pool, start[0]).await, Vec::<Uuid>::new());
+    assert_eq!(part_ids(&pool, keyed[0]).await, Vec::<Uuid>::new());
+    for row in [&normal, &unmapped] {
+        assert_eq!(part_ids(&pool, row[0]).await, parts_of(row));
+    }
+
+    let links: Vec<(String, Uuid)> = sqlx::query_as(
+        "select ynab_id, altitude_id from ynab_links \
+         where user_id = $1 and kind = 'subtransaction' order by ynab_id",
+    )
+    .bind(user)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = vec![("s5".into(), normal[1]), ("s6".into(), unmapped[1])];
+    assert_eq!(links, expected);
+    assert_eq!(part_ids(&pool, foreign[0]).await, parts_of(&foreign));
+    assert_eq!(part(&pool, other, "s1").await.0, foreign[1]);
+
+    assert_eq!(part_counts(&pool, user, &changes).await, (0, 0, 0));
+    guard.drop_db(pool).await;
+}
+
+// R-061, D-27, A99: `split_sum_mismatches` is counted in the database after the split changes of
+// the run, also for a row that the run does not change.
+#[tokio::test]
+async fn split_sum_mismatches_counts_the_stored_sums_after_the_split_changes() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let parent = TransactionRecord {
+        amount_cents: -1000,
+        ..record("t1", "a1")
+    };
+    let amount = |id, amount_cents| SplitRecord {
+        amount_cents,
+        ..split(id, "t1")
+    };
+    let parts = |splits: Vec<SplitRecord>| TransactionChanges {
+        splits,
+        ..Default::default()
+    };
+
+    let first = TransactionChanges {
+        upserts: vec![parent],
+        ..parts(vec![amount("s1", -600), amount("s2", -300)])
+    };
+    assert_eq!(run(&pool, user, &first).await.split_sum_mismatches, 1);
+    let none = TransactionChanges::default();
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 1);
+    let fix = parts(vec![amount("s2", -400)]);
+    assert_eq!(run(&pool, user, &fix).await.split_sum_mismatches, 0);
+    let one = parts(vec![amount("s1", -600)]);
+    assert_eq!(run(&pool, user, &one).await.split_sum_mismatches, 0);
+    let delete = TransactionChanges {
+        split_deletes: vec!["s2".into()],
+        ..Default::default()
+    };
+    assert_eq!(run(&pool, user, &delete).await.split_sum_mismatches, 1);
+    guard.drop_db(pool).await;
+}
+
+// R-061, ST-25: only rows of the user with a YNAB link and at least one part count, each once,
+// also with two links. A sum below or above the amount differs.
+#[tokio::test]
+async fn split_sum_mismatches_counts_only_linked_rows_of_the_user_with_parts() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let none = TransactionChanges::default();
+    // Each row has amount -1250 and each part -625, so only 2 parts give an equal sum.
+    let (short, equal, over) = ([None], [None, None], [None, None, None]);
+    linked_row(&pool, user, account, &["e1", "e2"], &equal).await;
+    linked_row(&pool, user, account, &["n"], &[]).await;
+    linked_row(&pool, user, account, &[], &short).await;
+    linked_row(&pool, other, theirs, &["t1"], &short).await;
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 0);
+
+    linked_row(&pool, user, account, &["s1", "s2"], &short).await;
+    linked_row(&pool, user, account, &["o"], &over).await;
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 2);
+    assert_eq!(run(&pool, other, &none).await.split_sum_mismatches, 1);
+    guard.drop_db(pool).await;
+}
+
+/// The payee texts of all transactions and parts of all users, as sorted `table amount payee`.
+async fn payee_texts(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "select concat_ws(' ', 'row', amount_cents, coalesce(payee, '-')) from transactions \
+         union all select concat_ws(' ', 'part', amount_cents, coalesce(payee, '-')) \
+         from transaction_splits order by 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn paid(ynab_id: &str, amount_cents: i64, payee: &str, payee_id: &str) -> TransactionRecord {
+    TransactionRecord {
+        amount_cents,
+        payee: Some(payee.into()),
+        payee_ynab_id: Some(payee_id.into()),
+        ..record(ynab_id, "a1")
+    }
+}
+
+fn paid_part(ynab_id: &str, parent: &str, amount_cents: i64, payee_id: &str) -> SplitRecord {
+    SplitRecord {
+        amount_cents,
+        payee: Some("Shop".into()),
+        payee_ynab_id: Some(payee_id.into()),
+        ..split(ynab_id, parent)
+    }
+}
+
+// R-080, D-3, D-32, ST-25: a changed name, also an empty one, reaches each transaction and part
+// linked to the payee id, and no other. An unchanged name or a payee delete keeps the text.
+#[tokio::test]
+async fn a_changed_payee_name_updates_linked_transactions_and_parts() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    for (owner, amount_cents) in [(other, -90), (user, -10)] {
+        named(&pool, owner, LinkKind::Account, "a1").await;
+        let changes = TransactionChanges {
+            upserts: vec![paid("t1", amount_cents, "Shop", "p1")],
+            ..payees(&[("p1", "Shop")], &[])
+        };
+        run(&pool, owner, &changes).await;
+    }
+    let changes = TransactionChanges {
+        upserts: vec![paid("t2", -20, "Shop", "p1"), paid("t3", -30, "Shop", "p2")],
+        splits: vec![
+            paid_part("s1", "t3", -1, "p1"),
+            paid_part("s2", "t3", -2, "p2"),
+        ],
+        ..Default::default()
+    };
+    run(&pool, user, &changes).await;
+    sqlx::query(
+        "insert into transactions (user_id, account_id, date, amount_cents, payee) \
+         select user_id, account_id, date, -40, 'Shop' from transactions \
+         where user_id = $1 and amount_cents = -10",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let texts = |name: &str| {
+        [
+            "part -1 *",
+            "part -2 Shop",
+            "row -10 *",
+            "row -20 *",
+            "row -30 Shop",
+            "row -40 Shop",
+            "row -90 Shop",
+        ]
+        .map(|row| row.replace('*', name))
+    };
+    run(&pool, user, &payees(&[("p1", "Shop & Co")], &[])).await;
+    assert_eq!(payee_texts(&pool).await, texts("Shop & Co"));
+    sqlx::query("update transactions set payee = 'Mine' where amount_cents = -20")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, user, &payees(&[("p1", "Shop & Co")], &[])).await;
+    assert_eq!(linked(&pool, user, "t2").await.1["payee"], "Mine");
+    run(&pool, user, &payees(&[("p1", "")], &[])).await;
+    assert_eq!(payee_texts(&pool).await, texts(""));
+    run(&pool, user, &payees(&[], &["p1"])).await;
+    assert_eq!(payee_texts(&pool).await, texts(""));
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-080, R-081, D-54, A95, ST-27: the renames come after the transaction and split
+// upserts, so a new row and a new part with the old text show the new name, and a row that
+// leaves the payee in the run keeps the text of its record. A second apply of an export's change
+// set, which holds the new name, changes nothing.
+#[tokio::test]
+async fn payee_renames_are_applied_after_the_split_upserts() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let seed = TransactionChanges {
+        upserts: vec![
+            paid("old", -10, "Shop", "p1"),
+            paid("moved", -20, "Shop", "p1"),
+            paid("u", -30, "Shop", "p1"),
+        ],
+        ..payees(&[("p1", "Shop"), ("p9", "Gone")], &[])
+    };
+    run(&pool, user, &seed).await;
+    let mut changes = TransactionChanges {
+        deletes: vec!["u".into()],
+        upserts: vec![
+            paid("moved", -20, "Cafe", "p2"),
+            paid("t1", -40, "Shop", "p1"),
+        ],
+        splits: vec![paid_part("s1", "t1", -1, "p1")],
+        ..payees(&[("p1", "Shop & Co"), ("p2", "Cafe")], &["p9"])
+    };
+    run(&pool, user, &changes).await;
+    let expected = [
+        "part -1 Shop & Co",
+        "row -10 Shop & Co",
+        "row -20 Cafe",
+        "row -40 Shop & Co",
+    ];
+    assert_eq!(payee_texts(&pool).await, expected);
+    changes.upserts[1].payee = Some("Shop & Co".into());
+    changes.splits[0].payee = Some("Shop & Co".into());
+    run(&pool, user, &changes).await;
+    let once = everything(&pool).await;
+    run(&pool, user, &changes).await;
+    assert_eq!(everything(&pool).await, once);
+    assert_eq!(payee_texts(&pool).await, expected);
+    guard.drop_db(pool).await;
+}
+
+// R-085, R-080, A8, D-9: a run that fails at the 3rd transaction insert or at the payee rename
+// leaves rows, links, payees and `server_knowledge` as they were and stores the error. The same
+// delta without the trigger renames the payee.
+#[tokio::test]
+async fn a_failed_run_leaves_no_row_and_no_rename() {
+    let (pool, guard, user) = setup().await;
+    let body = include_str!("fixtures/ynab/plan_small.json");
+    let first = FakeYnab::start(200, body).await;
+    let mut delta: Value = serde_json::from_str(body).unwrap();
+    delta["data"]["server_knowledge"] = json!(43);
+    let plan = &mut delta["data"]["plan"];
+    plan["payees"][0]["name"] = json!("Shop & Co");
+    let tx = plan["transactions"][0].clone();
+    plan["transactions"] = ["n1", "n2", "n3"]
+        .map(|id| {
+            let mut new = tx.clone();
+            new["id"] = json!(id);
+            new
+        })
+        .to_vec()
+        .into();
+    let next = FakeYnab::start(200, &delta.to_string()).await;
+    let config = |fake: &FakeYnab| YnabConfig {
+        token: Secret::new("tok"),
+        user_email: "a@example.com".to_string(),
+        plan_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
+        interval_minutes: 30,
+        base_url: fake.url(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    run_sync(&pool, &config(&first), user, SyncMode::Replace)
+        .await
+        .unwrap();
+    let state = "select server_knowledge, last_status, last_error from ynab_sync_state";
+    type State = (i64, String, Option<String>);
+    let before = everything(&pool).await;
+    sqlx::raw_sql(
+        "create sequence inserts;
+         create function boom() returns trigger language plpgsql as
+           $$ begin
+             if tg_op = 'UPDATE' or nextval('inserts') = 3 then raise exception 'boom'; end if;
+             return new;
+           end $$;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for trigger in [
+        "before insert on transactions for each row",
+        "before update on transactions for each row when (old.payee is distinct from new.payee)",
+    ] {
+        let sql = format!("create trigger boom {trigger} execute function boom()");
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+        let err = run_sync(&pool, &config(&next), user, SyncMode::Delta)
+            .await
+            .expect_err(trigger);
+        assert!(matches!(err, SyncError::Db(_)), "{err:?}");
+        assert_eq!(everything(&pool).await, before, "{trigger}");
+        let found: State = sqlx::query_as(state).fetch_one(&pool).await.unwrap();
+        assert_eq!(found, (42, "error".into(), Some(err.to_string())));
+        assert!(err.to_string().contains("boom"), "{err}");
+        let drop = sqlx::query("drop trigger boom on transactions");
+        drop.execute(&pool).await.unwrap();
+    }
+    run_sync(&pool, &config(&next), user, SyncMode::Delta)
+        .await
+        .unwrap();
+    assert_eq!(payee_texts(&pool).await, ["row -22 Shop & Co"; 4]);
+    let found: State = sqlx::query_as(state).fetch_one(&pool).await.unwrap();
+    assert_eq!(found, (43, "ok".into(), None));
     guard.drop_db(pool).await;
 }
