@@ -1,5 +1,5 @@
-//! `load_known` and `replace_all` against a new database per test (R-066, R-065 before
-//! migrations 0003 and 0004). Needs the sandbox database: `sandbox/run.sh`.
+//! `load_known` and `replace_all` against a new database per test (R-066, R-065).
+//! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
 
@@ -266,5 +266,95 @@ async fn replace_all_deletes_the_users_rows_and_keeps_other_users_rows() {
         .await
         .unwrap();
     assert_eq!(users, 2);
+    guard.drop_db(pool).await;
+}
+
+async fn new_group(pool: &PgPool, user: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar("insert into category_groups (user_id, name) values ($1, $2) returning id")
+        .bind(user)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The user's `app_state` and `sessions` rows, every column.
+async fn login_rows(pool: &PgPool, user: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "select to_jsonb(s)::text from app_state s where user_id = $1 \
+         union all select to_jsonb(s)::text from sessions s where user_id = $1",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+// R-065, D-6: category groups (with and without envelopes) and split parts of user A go.
+// The groups, grouped envelope and split part of user B stay, as do A's app_state and sessions.
+#[tokio::test]
+async fn replace_all_deletes_the_users_category_groups_and_split_parts() {
+    let (pool, guard) = common::new_database(&common::admin_url()).await;
+    altitude_backend::migrate(&pool).await.unwrap();
+    let a = new_user(&pool, "a@example.com").await;
+    let b = new_user(&pool, "b@example.com").await;
+    let mut kept = Vec::new();
+    for user in [a, b] {
+        let account = new_account(&pool, user, "Bank", "checking").await;
+        let group = new_group(&pool, user, "Bills").await;
+        new_group(&pool, user, "").await;
+        let envelope = new_envelope(&pool, user, "normal", None).await;
+        sqlx::query("update envelopes set group_id = $1 where id = $2")
+            .bind(group)
+            .bind(envelope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "with t as (insert into transactions (user_id, account_id, date, amount_cents) \
+             values ($1, $2, '2026-03-01', -500) returning id) \
+             insert into transaction_splits (user_id, transaction_id, amount_cents, envelope_id) \
+             select $1, id, -500, $3 from t",
+        )
+        .bind(user)
+        .bind(account)
+        .bind(envelope)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for sql in [
+            "insert into app_state (user_id, data) values ($1, '{\"k\": 1}')",
+            "insert into sessions (user_id, refresh_token_hash, expires_at) \
+             values ($1, uuid_send($1), '2027-01-01T00:00:00Z')",
+        ] {
+            sqlx::query(sql).bind(user).execute(&pool).await.unwrap();
+        }
+        kept.push(group);
+    }
+    let before = login_rows(&pool, a).await;
+    assert_eq!(before.len(), 2);
+
+    let mut conn = pool.acquire().await.unwrap();
+    replace_all(&mut conn, a).await.unwrap();
+    drop(conn);
+
+    for (table, of_b) in [
+        ("category_groups", 2),
+        ("transaction_splits", 1),
+        ("envelopes", 1),
+        ("transactions", 1),
+        ("accounts", 1),
+    ] {
+        assert_eq!(count(&pool, table, a).await, 0, "{table} of A");
+        assert_eq!(count(&pool, table, b).await, of_b, "{table} of B");
+    }
+    let b_group: Option<Uuid> =
+        sqlx::query_scalar("select group_id from envelopes where user_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b_group, Some(kept[1]));
+    assert_eq!(login_rows(&pool, a).await, before);
     guard.drop_db(pool).await;
 }

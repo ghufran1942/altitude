@@ -81,14 +81,16 @@ pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sq
     })
 }
 
-/// Delete the user's transactions, allocations, envelopes, accounts, YNAB links and YNAB payees
-/// before a replace sync, in foreign key order. Step S09 adds the category groups and the reset
-/// of `paychecks.splits`, which complete R-065 and D-6.
+/// Delete the user's transactions, allocations, envelopes, category groups, accounts, YNAB links
+/// and YNAB payees before a replace sync, in foreign key order. The split parts go with their
+/// transactions (`on delete cascade`). Step S24 adds the reset of `paychecks.splits`, which
+/// completes R-065 and D-6.
 pub async fn replace_all(conn: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
     let statements = [
         "delete from transactions where user_id = $1",
         "delete from allocations where user_id = $1",
         "delete from envelopes where user_id = $1",
+        "delete from category_groups where user_id = $1",
         "delete from accounts where user_id = $1",
         "delete from ynab_links where user_id = $1",
         "delete from ynab_payees where user_id = $1",
