@@ -28,7 +28,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [totals, setTotals] = useState([]);
   const [acctTotals, setAcctTotals] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);          // { month, text } of a failed load
   const [modal, setModal] = useState(null);          // add | edit | accounts | envelopes | paycheck | import | sync
   const [editing, setEditing] = useState(null);
   const [filterEnvelope, setFilterEnvelope] = useState("");
@@ -90,7 +90,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         if (!a.length) { setLoading(false); return; }   // first run, show setup
         await loadMonth(month);
       } catch (e) {
-        if (alive) setError(e.message || "Could not load your budget.");
+        if (alive) setError({ month, text: e.message || "Could not load your budget." });
       }
       if (alive) setLoading(false);
     })();
@@ -102,6 +102,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const refresh = useCallback(async () => {
     try {
       const [statics, rows] = await Promise.all([loadStatic(), loadMonth(month)]);
+      // A late reload of another month must not clear the error of the month on show.
+      setError((shown) => (shown?.month === month ? null : shown));
       return { ...statics, transactions: rows };
     } catch (e) {
       onToast?.(e.message || "Refresh failed");
@@ -379,7 +381,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   if (error) {
     return (
       <section style={panel}>
-        <div style={{ fontSize: 13, color: C.danger, marginBottom: 12 }}>{error}</div>
+        <div style={{ fontSize: 13, color: C.danger, marginBottom: 12 }}>{error.text}</div>
         <button style={{ ...btn, fontSize: 13, padding: "7px 14px" }} onClick={refresh}>Try again</button>
       </section>
     );

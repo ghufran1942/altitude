@@ -577,6 +577,93 @@ describe("BudgetView: YNAB sync", () => {
     expect(await screen.findByText("By envelope")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set up my budget" })).not.toBeInTheDocument();
   });
+  const FAILED = "load budget: boom";
+  const tryAgain = () => screen.queryByRole("button", { name: "Try again" });
+
+  /* A budget whose first read of the month fails, so the error screen is on show. */
+  async function failedLoad() {
+    store.listMonth.mockRejectedValueOnce(new Error(FAILED));
+    const onToast = renderView({ transactions: [spend("t1", null, 100)] });
+    // renderView sets the lasting answer; the rejection queued above goes first.
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    return onToast;
+  }
+
+  // R-221, D-62.
+  it("shows the budget when Try again succeeds after a failed load", async () => {
+    const onToast = await failedLoad();
+
+    click("Try again");
+    expect(await screen.findByText("payee t1")).toBeInTheDocument();
+    expect(screen.getByText("By envelope")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(tryAgain()).not.toBeInTheDocument();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  // R-221: without accounts, a successful reload ends on the setup screen.
+  it("shows the setup screen when Try again succeeds and there are no accounts", async () => {
+    store.listEnvelopes.mockRejectedValueOnce(new Error(FAILED));
+    renderView({ accounts: [] });
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+
+    click("Try again");
+    expect(await setupScreen()).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(tryAgain()).not.toBeInTheDocument();
+  });
+
+  // R-221, D-62: a failed reload keeps the first error and reports its own in one toast.
+  it("keeps the error screen and sends one toast when Try again fails", async () => {
+    const onToast = await failedLoad();
+    store.listMonth.mockRejectedValue(new Error("reload budget: boom"));
+
+    click("Try again");
+    await waitFor(() => expect(onToast).toHaveBeenCalled());
+    await act(async () => {});
+    expect(onToast.mock.calls).toEqual([["reload budget: boom"]]);
+    expect(screen.getByText(FAILED)).toBeInTheDocument();
+    expect(tryAgain()).toBeInTheDocument();
+    expect(screen.queryByText("By envelope")).not.toBeInTheDocument();
+  });
+
+  // R-221: the reload after a run is of November, the month on show.
+  it("leaves the error screen when a run ends well and the month on show reloads", async () => {
+    const { resolve } = await startFilteredRun();
+    store.listMonth.mockRejectedValue(new Error(FAILED));
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    store.listMonth.mockResolvedValue([spend("n1", null, 100)]);
+
+    await act(async () => resolve({}));
+    expect(await screen.findByText("payee n1")).toBeInTheDocument();
+    expect(screen.getByText("November 2026")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-11"]);
+  });
+
+  // R-221, R-220: the December reload of a run answers after November has failed.
+  it("keeps the error of November when a reload of December succeeds late", async () => {
+    const { resolve } = await startFilteredRun();
+    let answerDecember;
+    const december = new Promise((done) => { answerDecember = done; });
+    store.listMonth.mockImplementation(async (_u, month) => {
+      if (month === "2026-12") return december;
+      throw new Error(FAILED);
+    });
+
+    await act(async () => resolve({}));
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-12"]);
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+
+    await act(async () => answerDecember([spend("d1", null, 100)]));
+    expect(screen.getByText(FAILED)).toBeInTheDocument();
+    expect(tryAgain()).toBeInTheDocument();
+    expect(screen.queryByText("payee d1")).not.toBeInTheDocument();
+  });
 });
 
 // R-147, S1-X22, S1-X17.
