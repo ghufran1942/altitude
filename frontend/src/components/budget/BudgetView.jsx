@@ -1,15 +1,20 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Modal } from "../Modal.jsx";
 import { money, moneySigned } from "../../lib/budget/money.js";
 import {
   currentMonth, shiftMonth, monthLabel, monthSummary, envelopeSpending,
   accountBalances, netWorth, indexMonthlyTotals, baselineFor, startingAdjustment,
 } from "../../lib/budget/budget.js";
+import { groupEnvelopeRows } from "../../lib/budget/groups.js";
+import { barReference, indexAllocations } from "../../lib/budget/allocations.js";
+import { expandSplits } from "../../lib/budget/splits.js";
 import * as cloudStore from "../../lib/budget/budgetStore.js";
 import * as localStore from "../../lib/budget/localBudgetStore.js";
+import { getSyncStatus } from "../../lib/budget/syncStore.js";
 import { TransactionForm, AccountManager, EnvelopeManager, smallBtn } from "./BudgetForms.jsx";
 import { CsvImport } from "./CsvImport.jsx";
 import { PaycheckManager } from "./PaycheckForm.jsx";
+import { SyncPanel } from "./SyncPanel.jsx";
 import { candidateDates, hashesFor, duePayDates, paycheckRows } from "../../lib/budget/paycheck.js";
 import { todayKey } from "../../lib/dates.js";
 
@@ -17,17 +22,20 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const [month, setMonth] = useState(currentMonth());
   const [accounts, setAccounts] = useState([]);
   const [envelopes, setEnvelopes] = useState([]);
+  const [groups, setGroups] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [allocationsByMonth, setAllocationsByMonth] = useState({});
   const [totals, setTotals] = useState([]);
   const [acctTotals, setAcctTotals] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [modal, setModal] = useState(null);          // add | edit | accounts | envelopes | import
+  const [modal, setModal] = useState(null);          // add | edit | accounts | envelopes | paycheck | import | sync
   const [editing, setEditing] = useState(null);
   const [filterEnvelope, setFilterEnvelope] = useState("");
   const [paycheck, setPaycheck] = useState(null);
   const [duePay, setDuePay] = useState([]);
   const [openings, setOpenings] = useState(new Map());
+  const [syncOffered, setSyncOffered] = useState(false);
 
   /* Signed out there are no cloud tables to talk to, so fall back to the
      localStorage store. Identical API, so nothing below this line knows or
@@ -50,20 +58,25 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   }, [store, userId]);
 
   const loadStatic = useCallback(async () => {
-    const [a, e, t, at, pc, st] = await Promise.all([
+    const [a, e, t, at, pc, st, g] = await Promise.all([
       store.listAccounts(userId), store.listEnvelopes(userId),
       store.monthlyTotals(userId), store.accountTotals(userId), store.getPaycheck(userId),
-      store.listStarting(userId),
+      store.listStarting(userId), store.listCategoryGroups(userId),
     ]);
     setAccounts(a); setEnvelopes(e); setTotals(t); setAcctTotals(at); setPaycheck(pc);
+    setGroups(g);
     setOpenings(new Map(st.map((r) => [r.account_id, r.amount_cents])));
     await refreshDue(pc);
     return { accounts: a, envelopes: e };
   }, [store, userId, refreshDue]);
 
   const loadMonth = useCallback(async (m) => {
-    const rows = await store.listMonth(userId, m);
+    const [rows, allocations] = await Promise.all([
+      store.listMonth(userId, m), store.listAllocations(userId, m),
+    ]);
     setTransactions(rows);
+    // Kept per month, so a late answer for another month cannot replace this one's.
+    setAllocationsByMonth((all) => ({ ...all, [m]: allocations }));
     return rows;
   }, [store, userId]);
 
@@ -96,6 +109,28 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     }
   }, [loadStatic, loadMonth, month, onToast]);
 
+  /* The sync runs on the server, so local mode never asks for it. */
+  useEffect(() => {
+    setSyncOffered(false);
+    if (!userId) return undefined;
+    let alive = true;
+    getSyncStatus().then(
+      (status) => { if (alive) setSyncOffered(status !== null); },
+      (e) => { if (alive) onToast?.(e.message || "Could not read the sync status."); },
+    );
+    return () => { alive = false; };
+  }, [userId]);
+
+  /* SyncPanel keeps the callback of the render in which the run started. The
+     ref gives it the current one, which reloads the month on show now. */
+  const reloadAfterSync = useRef(null);
+  useEffect(() => {
+    reloadAfterSync.current = () => {
+      setFilterEnvelope("");
+      refresh();
+    };
+  }, [refresh]);
+
   /* ---------- derived ---------- */
 
   const balances = useMemo(() => {
@@ -104,8 +139,14 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     return m;
   }, [accounts, acctTotals]);
 
-  const summary = useMemo(() => monthSummary(transactions), [transactions]);
-  const envRows = useMemo(() => envelopeSpending(envelopes, transactions), [envelopes, transactions]);
+  /* Amounts count the parts of a split transaction; the count is of transactions. */
+  const partRows = useMemo(() => expandSplits(transactions), [transactions]);
+  const summary = useMemo(
+    () => ({ ...monthSummary(partRows), count: transactions.length }), [partRows, transactions]);
+  const envRows = useMemo(() => envelopeSpending(envelopes, partRows), [envelopes, partRows]);
+  const envSections = useMemo(() => groupEnvelopeRows(envRows, groups), [envRows, groups]);
+  const allocated = useMemo(
+    () => indexAllocations(allocationsByMonth[month] ?? []), [allocationsByMonth, month]);
   const totalsIndex = useMemo(() => indexMonthlyTotals(
     totals.map((r) => ({ ...r, total_cents: Number(r.total_cents) }))), [totals]);
   const worth = useMemo(() => {
@@ -135,7 +176,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
 
   const visible = useMemo(() => (
     filterEnvelope
-      ? transactions.filter((t) => (t.envelope_id || "__unassigned") === filterEnvelope)
+      ? transactions.filter((t) => expandSplits([t])
+        .some((row) => (row.envelope_id || "__unassigned") === filterEnvelope))
       : transactions
   ), [transactions, filterEnvelope]);
 
@@ -161,7 +203,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     if (!envelopeId || !after) return;
     const envelope = after.envelopes.find((e) => e.id === envelopeId);
     if (envelope?.limit_cents == null) return;
-    const spent = envelopeSpending([envelope], after.transactions)
+    const spent = envelopeSpending([envelope], expandSplits(after.transactions))
       .find((r) => r.envelope.id === envelopeId)?.spent || 0;
     if (spent > envelope.limit_cents) {
       onToast?.(`${envelope.name} is over its ${money(envelope.limit_cents)} limit — ` +
@@ -170,10 +212,15 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   };
 
   const saveTransaction = guard(async (tx) => {
-    if (editing?.id) await store.updateTransaction(editing.id, tx);
-    else await store.createTransaction(userId, tx);
+    const saved = editing?.id
+      ? await store.updateTransaction(editing.id, tx)
+      : await store.createTransaction(userId, tx);
     setModal(null); setEditing(null);
-    warnIfOverLimit(tx.envelope_id, await refresh());
+    const after = await refresh();
+    // The stored row decides, because the form can save a split row without its parts.
+    const spendingRows = expandSplits([saved]).filter((row) => row.kind !== "transfer");
+    const envelopeIds = new Set(spendingRows.map((row) => row.envelope_id));
+    envelopeIds.forEach((id) => warnIfOverLimit(id, after));
   });
 
   const removeTransaction = guard(async (id) => {
@@ -206,6 +253,11 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
   const patchEnvelope = guard(async (id, patch) => {
     setEnvelopes((xs) => xs.map((e) => (e.id === id ? { ...e, ...patch } : e)));
     await store.updateEnvelope(id, patch);
+  });
+
+  const addGroup = guard(async (group) => {
+    await store.createCategoryGroup(userId, group);
+    await refresh();
   });
 
   const savePaycheckConfig = guard(async (config) => {
@@ -331,6 +383,15 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
     );
   }
 
+  /* The key keeps the panel mounted when the first sync replaces the setup
+     screen with the budget. */
+  const syncModal = modal === "sync" && (
+    <Modal key="sync" C={C} title="YNAB sync" onClose={() => setModal(null)}>
+      <SyncPanel C={C} font={font} onToast={(text) => onToast?.(text)}
+        onSynced={() => reloadAfterSync.current()} />
+    </Modal>
+  );
+
   if (!accounts.length) {
     return (
       <section style={panel}>
@@ -349,7 +410,13 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
               Load sample data
             </button>
           )}
+          {syncOffered && (
+            <button onClick={() => setModal("sync")} style={{ ...btn, fontSize: 13, padding: "8px 16px" }}>
+              Sync with YNAB
+            </button>
+          )}
         </div>
+        {syncModal}
       </section>
     );
   }
@@ -382,6 +449,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         <button style={btn} onClick={() => setModal("envelopes")}>Envelopes</button>
         <button style={btn} onClick={() => setModal("accounts")}>Accounts</button>
         <button style={btn} onClick={() => setModal("import")}>Import CSV</button>
+        {syncOffered && <button style={btn} onClick={() => setModal("sync")}>Sync</button>}
         <button style={{ ...btn, background: C.accent, color: C.accentInk, borderColor: C.accent }}
           onClick={() => { setEditing(null); setModal("add"); }}>Add</button>
       </div>
@@ -480,54 +548,64 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
         </div>
       ) : (
         <div style={{ marginBottom: 20 }}>
-          {envRows.map(({ envelope, spent }) => {
-            /* An explicit limit beats the trailing average — it is what the
-               user actually asked to be measured against. */
-            const limit = envelope.limit_cents ?? null;
-            const base = limit ?? (envelope.id === "__unassigned" ? null
-              : baselineFor(envelope.id, totalsIndex, month));
-            // Refunds can net an envelope below zero; a negative bar width is
-            // not a thing, so floor it.
-            const pct = base ? Math.min(100, Math.max(0, Math.round((100 * spent) / base))) : 0;
-            const over = base != null && spent > base;
-            const active = filterEnvelope === envelope.id;
-            return (
-              <div key={envelope.id}
-                onClick={() => setFilterEnvelope(active ? "" : envelope.id)}
-                style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 6px",
-                  cursor: "pointer", borderRadius: 8, borderTop: `1px solid ${C.border}`,
-                  background: active ? C.bg : "transparent" }}>
-                <div style={{ width: isPhone ? 110 : 150, minWidth: 0, fontSize: 13,
-                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  <span style={{ marginRight: 7 }}>{envelope.icon}</span>{envelope.name}
-                </div>
-                {!isPhone && (
-                  <div style={{ flex: 1, maxWidth: 240, height: 5, borderRadius: 3,
-                    background: C.ringTrack, overflow: "hidden" }}>
-                    <div style={{ width: `${pct}%`, height: "100%",
-                      background: over ? C.amber : C.accent }} />
+          {envSections.map(({ group, rows }) => (
+            <div key={group ? group.id : "other"}>
+              <h3 style={{ margin: 0, padding: "12px 6px 6px", fontSize: 12, fontWeight: 700,
+                color: C.ink }}>{group ? group.name : "Other"}</h3>
+              {rows.map(({ envelope, spent }) => {
+                /* An explicit limit beats the month's allocation and the trailing
+                   average — it is what the user actually asked to be measured against. */
+                const reference = barReference({
+                  limitCents: envelope.limit_cents,
+                  allocationCents: allocated.get(envelope.id),
+                  baselineCents: envelope.id === "__unassigned" ? null
+                    : baselineFor(envelope.id, totalsIndex, month),
+                });
+                const base = reference ? reference.cents : null;
+                // Refunds can net an envelope below zero; a negative bar width is
+                // not a thing, so floor it.
+                const pct = base ? Math.min(100, Math.max(0, Math.round((100 * spent) / base))) : 0;
+                const over = base != null && spent > base;
+                const active = filterEnvelope === envelope.id;
+                return (
+                  <div key={envelope.id}
+                    onClick={() => setFilterEnvelope(active ? "" : envelope.id)}
+                    style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 6px",
+                      cursor: "pointer", borderRadius: 8, borderTop: `1px solid ${C.border}`,
+                      background: active ? C.bg : "transparent" }}>
+                    <div style={{ width: isPhone ? 110 : 150, minWidth: 0, fontSize: 13,
+                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span style={{ marginRight: 7 }}>{envelope.icon}</span>{envelope.name}
+                    </div>
+                    {!isPhone && (
+                      <div style={{ flex: 1, maxWidth: 240, height: 5, borderRadius: 3,
+                        background: C.ringTrack, overflow: "hidden" }}>
+                        <div style={{ width: `${pct}%`, height: "100%",
+                          background: over ? C.amber : C.accent }} />
+                      </div>
+                    )}
+                    <div style={{ flex: 1 }} />
+                    {/* Both columns keep their width even when empty, so the
+                        amounts stay in one line down the list. */}
+                    {!isPhone && (
+                      <span style={{ fontSize: 12, width: 96, textAlign: "right",
+                        color: reference?.source === "limit" && over ? C.amber : C.muted }}>
+                        {reference ? `${reference.source} ${money(reference.cents)}` : ""}
+                      </span>
+                    )}
+                    {!isPhone && (
+                      <span style={{ fontSize: 12, width: 92, textAlign: "right", fontWeight: 700,
+                        fontVariantNumeric: "tabular-nums", color: C.amber }}>
+                        {over ? `over ${money(spent - base)}` : ""}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 13, fontVariantNumeric: "tabular-nums", width: 92,
+                      textAlign: "right", color: over ? C.amber : C.ink }}>{money(spent)}</span>
                   </div>
-                )}
-                <div style={{ flex: 1 }} />
-                {/* Both columns keep their width even when empty, so the
-                    amounts stay in one line down the list. */}
-                {!isPhone && (
-                  <span style={{ fontSize: 12, width: 96, textAlign: "right",
-                    color: limit != null && over ? C.amber : C.muted }}>
-                    {base == null ? "" : limit != null ? `limit ${money(limit)}` : `avg ${money(base)}`}
-                  </span>
-                )}
-                {!isPhone && (
-                  <span style={{ fontSize: 12, width: 92, textAlign: "right", fontWeight: 700,
-                    fontVariantNumeric: "tabular-nums", color: C.amber }}>
-                    {over ? `over ${money(spent - base)}` : ""}
-                  </span>
-                )}
-                <span style={{ fontSize: 13, fontVariantNumeric: "tabular-nums", width: 92,
-                  textAlign: "right", color: over ? C.amber : C.ink }}>{money(spent)}</span>
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 
@@ -570,6 +648,7 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
                         side came from that account's own export. */}
                     {isTransfer ? (t.transfer_account_id ? `→ ${acctName(t.transfer_account_id)}` : "transfer")
                       : isStarting ? "starting balance"
+                      : t.splits?.length ? `split · ${t.splits.length} parts`
                       : env ? `${env.icon || ""} ${env.name}`
                       // Income has no envelope by design — envelopes track
                       // spending — so it is not the amber "you forgot one" case.
@@ -614,8 +693,9 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
 
       {modal === "envelopes" && (
         <Modal C={C} title="Envelopes" onClose={() => setModal(null)}>
-          <EnvelopeManager C={C} font={font} envelopes={envelopes} spending={spendingByEnvelope}
-            onCreate={addEnvelope} onUpdate={patchEnvelope} />
+          <EnvelopeManager C={C} font={font} envelopes={envelopes} groups={groups}
+            spending={spendingByEnvelope} onCreate={addEnvelope} onUpdate={patchEnvelope}
+            onCreateGroup={addGroup} />
         </Modal>
       )}
 
@@ -634,6 +714,8 @@ export function BudgetView({ C, font, display, userId, isPhone, isNarrow, onToas
             onClose={() => { setModal(null); refresh(); }} />
         </Modal>
       )}
+
+      {syncModal}
     </section>
   );
 }
