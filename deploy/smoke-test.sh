@@ -12,8 +12,17 @@ export JWT_SECRET="$(openssl rand -hex 32)"
 export ALLOW_SIGNUP=true HTTP_PUBLISH_ADDR=127.0.0.1 HTTP_PORT="$port"
 export DB_PUBLISH_ADDR=127.0.0.1 DB_PUBLISH_PORT="${SMOKE_DB_PORT:-55439}" TAG=smoke
 
-compose() { docker compose --progress quiet -p "$project" -f "$here/compose.yml" "$@"; }
-trap 'compose down -v --remove-orphans >/dev/null 2>&1' EXIT
+# The dumps of the test database must not land in the real backup folder. Made
+# here, so the folder belongs to this user and not to root. Real path: on macOS
+# /var is a symlink, and Docker Desktop does not follow it for bind mounts.
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+export BACKUP_DIR="$tmp/backups"
+mkdir "$BACKUP_DIR"
+
+# --env-file /dev/null: compose would else read deploy/.env and give the test
+# stack settings and secrets of the real server, such as YNAB_TOKEN.
+compose() { docker compose --progress quiet -p "$project" -f "$here/compose.yml" --env-file /dev/null "$@"; }
+trap 'compose down -v --remove-orphans >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 
 compose up -d --build --wait --quiet-pull >/dev/null
 echo "stack healthy"
