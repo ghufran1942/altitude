@@ -1,5 +1,5 @@
 //! End to end: `POST /api/sync/ynab` with the full plan export, then the budget API (R-091,
-//! R-105, R-109, R-166) and the whole state against `expected.md` (R-113). Needs `sandbox/run.sh`.
+//! R-105, R-109, R-166) and the whole state against `expected.md` (R-113, R-164). Needs `sandbox/run.sh`.
 
 mod common;
 mod fake_ynab;
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 const FULL: &str = include_str!("fixtures/ynab/plan_full.json");
+const DELTA: &str = include_str!("fixtures/ynab/plan_delta.json");
 const PLAN: &str = "11111111-1111-4111-8111-111111111111";
 const TOKEN: &str = "tok-secret-123";
 const EMAIL: &str = "ann@example.com";
@@ -174,8 +175,14 @@ async fn state(app: &TestApp, user: &str, report: &Value) -> BTreeMap<&'static s
     for month in ["2026-01", "2026-02", "2026-03", "2026-04"] {
         allocations.extend(list(app, user, &format!("/api/allocations?month={month}")).await);
     }
-    let summary = json!({"splits_skipped": report["transactions"]["splits_skipped"],
-        "balance_differences": report["balance_differences"].as_array().unwrap().len()});
+    // One row with `area.counter` fields and the number of balance differences.
+    let mut summary =
+        json!({"balance_differences": report["balance_differences"].as_array().unwrap().len()});
+    for area in ["accounts", "categories", "months", "transactions"] {
+        for (counter, value) in report[area].as_object().unwrap() {
+            summary[format!("{area}.{counter}")] = value.clone();
+        }
+    }
     BTreeMap::from([
         ("Report", vec![summary]),
         ("Groups", list(app, user, "/api/category-groups").await),
@@ -247,5 +254,29 @@ async fn replace_gives_the_state_of_the_expected_list() {
     assert_eq!(status, StatusCode::OK, "{report}");
     let found = state(&app, &user, &report).await;
     assert_listed("After the replace of `plan_full.json`", &found);
+    app.cleanup().await;
+}
+
+// R-113, R-164, D-28, D-54: the delta after the replace gives the second listed state, and the
+// status shows its report. The fake answers the delta only for the stored knowledge.
+#[tokio::test]
+async fn delta_gives_the_state_of_the_expected_list() {
+    let export = answer(&format!("/{PLAN}"), FULL);
+    let delta = answer(&format!("/{PLAN}?last_knowledge_of_server=100"), DELTA);
+    let (app, user, _fake) = setup(vec![answer("", ONE_PLAN), export, delta]).await;
+    let (status, first) = sync(&app, &user, Some(json!({"replace": true}))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, report) = sync(&app, &user, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(
+        (&report["mode"], &report["server_knowledge"]),
+        (&json!("delta"), &json!(101))
+    );
+    let (status, shown) = sync(&app, &user, None).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let run = &shown["last_run"];
+    assert_eq!((&run["status"], &run["report"]), (&json!("ok"), &report));
+    let found = state(&app, &user, &report).await;
+    assert_listed("After the delta of `plan_delta.json`", &found);
     app.cleanup().await;
 }
