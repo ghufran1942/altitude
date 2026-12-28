@@ -379,6 +379,21 @@ fn absent_record_counters_read_as_zero() {
     assert_eq!(stats.deleted, 0);
     assert_eq!((stats.splits_upserted, stats.splits_skipped), (0, 0));
     assert_eq!(stats.splits_deleted, 0);
+    assert_eq!(stats.transfer_counterparts, 0);
+}
+
+// R-091, R-057, A173: the stats hold the count of the mapping, also when nothing else changes.
+#[tokio::test]
+async fn transfer_counterparts_of_the_change_set_are_in_the_stats() {
+    let (pool, guard, user) = setup().await;
+    let changes = TransactionChanges {
+        transfer_counterparts: 2,
+        ..Default::default()
+    };
+    assert_eq!(run(&pool, user, &changes).await.transfer_counterparts, 2);
+    let none = TransactionChanges::default();
+    assert_eq!(run(&pool, user, &none).await.transfer_counterparts, 0);
+    guard.drop_db(pool).await;
 }
 
 /// A row of the user with a transaction link per id and one split part per entry of `parts`,

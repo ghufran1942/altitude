@@ -14,7 +14,6 @@ use altitude_backend::ynab::model::SyncMode;
 use altitude_backend::ynab::scheduler::{run_every, tick, SkipReason, Tick};
 use altitude_backend::ynab::sync::{run_sync, SyncError};
 use fake_ynab::FakeYnab;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::task::JoinHandle;
@@ -211,10 +210,7 @@ async fn tick_on_standby_is_skipped_without_a_request() {
     .await
     .unwrap();
     // The search path applies to new connections only.
-    let standby = PgPoolOptions::new()
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
+    let standby = common::full_pool((*pool.connect_options()).clone()).await;
     let fake = FakeYnab::start(200, FIXTURE).await;
     let skipped = tick(&standby, &cfg(&fake, PLAN)).await;
     assert_eq!(outcome(&skipped), "skipped: standby");

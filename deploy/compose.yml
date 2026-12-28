@@ -60,6 +60,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # YNAB sync; off unless the token and the email are both set.
+      YNAB_TOKEN: ${YNAB_TOKEN:-}
+      YNAB_USER_EMAIL: ${YNAB_USER_EMAIL:-}
+      YNAB_PLAN_ID: ${YNAB_PLAN_ID:-}
+      YNAB_SYNC_INTERVAL_MINUTES: ${YNAB_SYNC_INTERVAL_MINUTES:-}
       RUST_LOG: ${RUST_LOG:-altitude_backend=info,tower_http=info}
     depends_on:
       db:

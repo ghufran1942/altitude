@@ -1,0 +1,41 @@
+{
+  "data": {
+    "plan": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Household",
+      "accounts": [
+        {"id": "a-chk", "name": "Checking", "type": "checking", "on_budget": true, "closed": false, "balance": 2350000, "cleared_balance": 2350000, "uncleared_balance": 0, "deleted": false},
+        {"id": "a-sav", "name": "Savings", "type": "savings", "on_budget": true, "closed": false, "balance": 150000, "cleared_balance": 150000, "uncleared_balance": 0, "deleted": false},
+        {"id": "a-inv", "name": "Brokerage", "type": "otherAsset", "on_budget": false, "closed": true, "balance": 300000, "cleared_balance": 300000, "uncleared_balance": 0, "deleted": false}
+      ],
+      "payees": [
+        {"id": "p-shop", "name": "Green Grocer", "transfer_account_id": null, "deleted": false, "hidden": false}
+      ],
+      "category_groups": [
+        {"id": "g-fun", "name": "Fun", "hidden": true, "internal": false, "deleted": false}
+      ],
+      "categories": [
+        {"id": "c-visa", "category_group_id": "g-cc", "name": "Visa Card", "hidden": false, "internal": false, "budgeted": 45000, "activity": 0, "balance": 45000, "deleted": false},
+        {"id": "c-inv", "category_group_id": "g-fun", "category_group_name": "Fun", "name": "Investing", "hidden": true, "internal": false, "budgeted": 300000, "activity": 0, "balance": 300000, "deleted": false}
+      ],
+      "months": [
+        {"month": "2026-03-01", "income": 0, "budgeted": 2345000, "activity": 0, "to_be_budgeted": 0, "age_of_money": null, "deleted": false, "categories": [
+          {"id": "c-food", "category_group_id": "g-home", "name": "Groceries", "hidden": false, "internal": false, "budgeted": 500000, "activity": 0, "balance": 500000, "deleted": false}
+        ]}
+      ],
+      "transactions": [
+        {"id": "t-save-out", "date": "2026-03-03", "amount": -200000, "memo": null, "cleared": "cleared", "approved": true, "account_id": "a-chk", "payee_id": "p-market", "category_id": null, "transfer_account_id": null, "transfer_transaction_id": null, "deleted": false},
+        {"id": "t-save-in", "date": "2026-03-03", "amount": 150000, "memo": null, "cleared": "cleared", "approved": true, "account_id": "a-sav", "payee_id": "p-chk", "category_id": null, "transfer_account_id": "a-chk", "transfer_transaction_id": "s-save-tr", "deleted": false},
+        {"id": "t-split", "date": "2026-03-05", "amount": -150000, "memo": null, "cleared": "cleared", "approved": true, "account_id": "a-chk", "payee_id": "p-market", "category_id": null, "transfer_account_id": null, "transfer_transaction_id": null, "deleted": false},
+        {"id": "t-card", "date": "2026-03-05", "amount": 90000, "memo": null, "cleared": "cleared", "approved": true, "account_id": "a-visa", "payee_id": "p-chk", "category_id": null, "transfer_account_id": "a-chk", "transfer_transaction_id": "s-card", "deleted": false}
+      ],
+      "subtransactions": [
+        {"id": "s-save-tr", "transaction_id": "t-save-out", "amount": -150000, "memo": null, "payee_id": "p-sav", "category_id": null, "transfer_account_id": "a-sav", "transfer_transaction_id": "t-save-in", "deleted": false},
+        {"id": "s-save-food", "transaction_id": "t-save-out", "amount": -50000, "memo": null, "payee_id": null, "category_id": "c-food", "transfer_account_id": null, "transfer_transaction_id": null, "deleted": false},
+        {"id": "s-rent", "transaction_id": "t-split", "amount": -50000, "memo": "March share", "payee_id": null, "category_id": "c-rent", "transfer_account_id": null, "transfer_transaction_id": null, "deleted": true},
+        {"id": "s-card", "transaction_id": "t-split", "amount": -90000, "memo": null, "payee_id": "p-visa", "category_id": null, "transfer_account_id": "a-visa", "transfer_transaction_id": "t-card", "deleted": false}
+      ]
+    },
+    "server_knowledge": 101
+  }
+}
