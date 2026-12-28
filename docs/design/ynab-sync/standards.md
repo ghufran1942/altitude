@@ -109,6 +109,7 @@ Order: digest > domain safety standard > language standard > default style. No d
 | ST-28 (every entity not applied is counted) against a split part whose parent row is not of kind `normal` | Both hold: the part is not stored and is counted in `transactions.splits_skipped` (decisions.md Addendum third gap revision, Q1). |
 | ST-28 against a transfer side whose counterpart does not point back | The exception in ST-28: no counter; the balance check compares each account of the export (decisions.md A133). |
 | ST-42 against a run cut off by a server stop or crash | The run stores no outcome; its transaction rolls back and the next scheduled run repeats the work. Shutdown does not wait for a run (decisions.md A54). |
+| ST-17 (Rule of Three) against `start_scheduler` in `backend/src/main.rs`, which has one caller | No conflict: R-110 asks for it. As a private function of the binary it is dead code when `serve` does not call it, so Clippy fails (G-31, decisions.md A167). |
 
 ## Exceptions
 
