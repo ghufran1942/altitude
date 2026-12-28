@@ -76,24 +76,24 @@ const OK = oneLine(`Last sync ${fmtDeadline(FINISHED)}: OK`);
 const FAILED = oneLine(`Last sync ${fmtDeadline(FINISHED)}: failed`);
 const ERROR = "YNAB HTTP 401 (401 unauthorized): token invalid or revoked";
 
-// The 11 counters have the values n[0] to n[10]; the other SyncReport counters must not be shown.
+// The 12 counters have the values n[0] to n[11]; the other SyncReport counters must not be shown.
 const fullReport = (n) => ({
   mode: "delta", plan_id: "p1", plan_name: "Report plan", server_knowledge: 90,
   accounts: { upserted: n[0], archived: 91, unknown_types: [] },
   categories: { groups_upserted: n[1], envelopes_upserted: n[2], groups_archived: 92, envelopes_archived: 93 },
   months: { allocations_upserted: n[3], allocations_deleted: 94 },
-  transactions: { upserted: n[4], deleted: n[5], skipped: n[6], splits_upserted: n[7], splits_skipped: n[8],
-    split_sum_mismatches: n[9] },
-  rounded_amounts: n[10],
+  transactions: { upserted: n[4], deleted: n[5], skipped: n[6], splits_upserted: n[7], splits_deleted: n[8],
+    splits_skipped: n[9], split_sum_mismatches: n[10] },
+  rounded_amounts: n[11],
   balance_differences: [],
 });
 const counterLines = (n) => [
   "Accounts updated", "Category groups updated", "Envelopes updated", "Assigned amounts updated",
   "Transactions updated", "Transactions deleted", "Transactions skipped", "Split parts updated",
-  "Split parts skipped", "Split sums that differ", "Amounts rounded",
+  "Split parts deleted", "Split parts skipped", "Split sums that differ", "Amounts rounded",
 ].map((label, i) => `${label}: ${n[i]}`);
-const ONE_TO_11 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const ZEROS = Array(11).fill(0);
+const ONE_TO_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const ZEROS = Array(12).fill(0);
 // The report of the landed skeleton: most counters are absent.
 const skeleton = {
   ...fullReport(ZEROS), accounts: { upserted: 3 }, categories: {}, months: {}, transactions: {},
@@ -267,7 +267,7 @@ describe("SyncPanel", () => {
 
   // R-138, R-176, R-177, R-178
   it.each([
-    ["all 11 counters in order", ran(fullReport(ONE_TO_11)), ["Plan: Home", OK, ...counterLines(ONE_TO_11)]],
+    ["all 12 counters in order", ran(fullReport(ONE_TO_12)), ["Plan: Home", OK, ...counterLines(ONE_TO_12)]],
     ["counters of 0", ran(fullReport(ZEROS)), ["Plan: Home", OK, ...counterLines(ZEROS)]],
     ["no line for an absent counter", ran(skeleton),
       ["Plan: Home", OK, "Accounts updated: 3", "Amounts rounded: 0"]],
@@ -310,7 +310,7 @@ describe("SyncPanel", () => {
     await user.click(button);
     expect(vi.mocked(runSync).mock.calls).toStrictEqual([[{ replace: false }]]);
 
-    const answer = fullReport(ONE_TO_11);
+    const answer = fullReport(ONE_TO_12);
     if (failure) run.reject(failure);
     else run.resolve(answer);
     await waitFor(() => expect(getSyncStatus).toHaveBeenCalledTimes(2));
