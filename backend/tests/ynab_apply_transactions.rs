@@ -1,6 +1,7 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
 //! R-188, R-189, R-190, R-191, R-192), split upserts (R-078, R-193) and the parts without a link
-//! (R-213, R-223), split deletes (R-079) and the parts of a row of another kind (R-194).
+//! (R-213, R-223), split deletes (R-079), the parts of a row of another kind (R-194) and the
+//! count of split sums that differ (R-061).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -1441,5 +1442,67 @@ async fn a_row_that_gets_another_kind_loses_its_parts_and_their_links() {
     assert_eq!(part(&pool, other, "s1").await.0, foreign[1]);
 
     assert_eq!(part_counts(&pool, user, &changes).await, (0, 0, 0));
+    guard.drop_db(pool).await;
+}
+
+// R-061, D-27, A99: `split_sum_mismatches` is counted in the database after the split changes of
+// the run, also for a row that the run does not change.
+#[tokio::test]
+async fn split_sum_mismatches_counts_the_stored_sums_after_the_split_changes() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let parent = TransactionRecord {
+        amount_cents: -1000,
+        ..record("t1", "a1")
+    };
+    let amount = |id, amount_cents| SplitRecord {
+        amount_cents,
+        ..split(id, "t1")
+    };
+    let parts = |splits: Vec<SplitRecord>| TransactionChanges {
+        splits,
+        ..Default::default()
+    };
+
+    let first = TransactionChanges {
+        upserts: vec![parent],
+        ..parts(vec![amount("s1", -600), amount("s2", -300)])
+    };
+    assert_eq!(run(&pool, user, &first).await.split_sum_mismatches, 1);
+    let none = TransactionChanges::default();
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 1);
+    let fix = parts(vec![amount("s2", -400)]);
+    assert_eq!(run(&pool, user, &fix).await.split_sum_mismatches, 0);
+    let one = parts(vec![amount("s1", -600)]);
+    assert_eq!(run(&pool, user, &one).await.split_sum_mismatches, 0);
+    let delete = TransactionChanges {
+        split_deletes: vec!["s2".into()],
+        ..Default::default()
+    };
+    assert_eq!(run(&pool, user, &delete).await.split_sum_mismatches, 1);
+    guard.drop_db(pool).await;
+}
+
+// R-061, ST-25: only rows of the user with a YNAB link and at least one part count, each once,
+// also with two links. A sum below or above the amount differs.
+#[tokio::test]
+async fn split_sum_mismatches_counts_only_linked_rows_of_the_user_with_parts() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let none = TransactionChanges::default();
+    // Each row has amount -1250 and each part -625, so only 2 parts give an equal sum.
+    let (short, equal, over) = ([None], [None, None], [None, None, None]);
+    linked_row(&pool, user, account, &["e1", "e2"], &equal).await;
+    linked_row(&pool, user, account, &["n"], &[]).await;
+    linked_row(&pool, user, account, &[], &short).await;
+    linked_row(&pool, other, theirs, &["t1"], &short).await;
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 0);
+
+    linked_row(&pool, user, account, &["s1", "s2"], &short).await;
+    linked_row(&pool, user, account, &["o"], &over).await;
+    assert_eq!(run(&pool, user, &none).await.split_sum_mismatches, 2);
+    assert_eq!(run(&pool, other, &none).await.split_sum_mismatches, 1);
     guard.drop_db(pool).await;
 }

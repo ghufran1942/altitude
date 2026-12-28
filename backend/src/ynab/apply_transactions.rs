@@ -34,6 +34,9 @@ pub struct TransactionStats {
     /// Split records not written because their parent has no link, no row, or a row of a kind
     /// other than `normal` (R-193, D-58).
     pub splits_skipped: u32,
+    /// Linked rows of the user with parts whose sum differs from the amount of the row, counted
+    /// in the database after the split upserts, changed by the run or not (R-061, D-27).
+    pub split_sum_mismatches: u32,
     /// Payee records written, changed or not.
     pub payees_upserted: u32,
     /// Payee rows removed; a delete of an unknown payee is not counted.
@@ -53,7 +56,7 @@ struct LinkedIds {
 /// a pair does not remove the row of the live side (R-188, D-54). Then come the split deletes
 /// (R-079). The split records come last, because their parents can be new in the same run (R-078).
 /// Before the first of them is written, the parts without a link of all their parents are deleted
-/// (R-213, D-64).
+/// (R-213, D-64). At the end the split sums that differ from their row are counted (R-061).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
@@ -120,7 +123,27 @@ pub async fn apply(
         upsert_split(&mut *conn, user, split, parent).await?;
         stats.splits_upserted += 1;
     }
+    stats.split_sum_mismatches = split_sum_mismatches(&mut *conn, user).await?;
     Ok(stats)
+}
+
+/// Counts the rows of the user with a transaction link and at least one part whose parts' sum
+/// differs from the amount of the row (R-061, D-27). A row with two links counts once.
+async fn split_sum_mismatches(conn: &mut PgConnection, user: Uuid) -> Result<u32, sqlx::Error> {
+    let count: i64 = sqlx::query_scalar(
+        "select count(*) from transactions t \
+         join (select transaction_id, sum(amount_cents) as total_cents \
+         from transaction_splits where user_id = $1 group by transaction_id) p \
+         on p.transaction_id = t.id \
+         where t.user_id = $1 and t.amount_cents <> p.total_cents \
+         and exists (select 1 from ynab_links l \
+         where l.user_id = $1 and l.kind = $2 and l.altitude_id = t.id)",
+    )
+    .bind(user)
+    .bind(LinkKind::Transaction.as_str())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 /// Deletes a linked row with its parts, the links of its parts and all its transaction links
