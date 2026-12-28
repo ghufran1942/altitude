@@ -4,9 +4,11 @@
 mod common;
 
 use altitude_backend::config::YnabConfig;
-use altitude_backend::ynab::apply::link_get;
+use altitude_backend::ynab::apply::{link_get, link_set};
 use altitude_backend::ynab::apply_categories::{apply, CategoryStats};
-use altitude_backend::ynab::map_categories::{CategoryChanges, GroupRecord};
+use altitude_backend::ynab::map_categories::{
+    CategoryChanges, EnvelopeKind, EnvelopeRecord, GroupRecord,
+};
 use altitude_backend::ynab::model::LinkKind;
 use altitude_backend::ynab::sync::status;
 use sqlx::PgPool;
@@ -222,5 +224,219 @@ async fn stored_report_without_category_counters_reads_as_zero() {
     let stats = run.unwrap().report.unwrap().stats.categories;
     assert_eq!((stats.groups_upserted, stats.groups_archived), (0, 0));
     assert_eq!(stats.skipped_internal, 0);
+    assert_eq!((stats.envelopes_upserted, stats.envelopes_archived), (0, 0));
+    guard.drop_db(pool).await;
+}
+
+/// A normal envelope record without a group; `sort_hint` as in `group`.
+fn envelope(id: &str, name: &str, sort_hint: Option<i32>) -> EnvelopeRecord {
+    EnvelopeRecord {
+        ynab_id: id.into(),
+        name: name.into(),
+        group_ynab_id: None,
+        kind: EnvelopeKind::Normal,
+        linked_account_ynab_id: None,
+        archived: false,
+        sort_hint,
+    }
+}
+
+/// Applies envelope records only and returns `(envelopes_upserted, envelopes_archived)`.
+async fn put(pool: &PgPool, user: Uuid, envelopes: &[EnvelopeRecord]) -> (u32, u32) {
+    let changes = CategoryChanges {
+        envelopes: envelopes.to_vec(),
+        ..Default::default()
+    };
+    let stats = run(pool, user, &changes).await;
+    (stats.envelopes_upserted, stats.envelopes_archived)
+}
+
+/// The user's envelopes as `name sort_order archived`, by name and order.
+async fn envelopes(pool: &PgPool, user: Uuid) -> Vec<String> {
+    let sql = "select format('%s %s %s', name, sort_order, archived) from envelopes \
+               where user_id = $1 order by name, sort_order";
+    let query = sqlx::query_scalar(sql).bind(user);
+    query.fetch_all(pool).await.unwrap()
+}
+
+/// The id of the envelope linked to a YNAB category id.
+async fn envelope_id(pool: &PgPool, user: Uuid, ynab_id: &str) -> Uuid {
+    let mut conn = pool.acquire().await.unwrap();
+    let id = link_get(&mut conn, user, LinkKind::Category, ynab_id).await;
+    id.unwrap().unwrap()
+}
+
+/// `(name, group_id, kind, linked_account_id, icon, limit_cents)` of one envelope.
+type Row = (
+    String,
+    Option<Uuid>,
+    String,
+    Option<Uuid>,
+    Option<String>,
+    Option<i64>,
+);
+
+async fn row(pool: &PgPool, id: Uuid) -> Row {
+    let sql = "select name, group_id, kind, linked_account_id, icon, limit_cents \
+               from envelopes where id = $1";
+    let query = sqlx::query_as(sql).bind(id);
+    query.fetch_one(pool).await.unwrap()
+}
+
+/// A new credit account linked to a YNAB account id.
+async fn card(pool: &PgPool, user: Uuid, ynab_id: &str) -> Uuid {
+    let sql = "insert into accounts (user_id, name, kind) values ($1, 'C', 'credit') returning id";
+    let query = sqlx::query_scalar(sql).bind(user);
+    let id: Uuid = query.fetch_one(pool).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let link = link_set(&mut conn, user, LinkKind::Account, ynab_id, id, None);
+    link.await.unwrap();
+    id
+}
+
+// R-069, D-18: as for groups, with the list and the maximum of the envelopes. The maximum is
+// that of all the user's envelopes, not of groups or of another user.
+#[tokio::test]
+async fn new_envelopes_get_sort_order_and_updated_envelopes_keep_it() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    put(&pool, other, &[envelope("x", "x", Some(50))]).await;
+
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|id| envelope(id, id, None));
+    let changes = CategoryChanges {
+        groups: vec![group("g1", "G", false, Some(100))],
+        envelopes: vec![envelope("a", "a", Some(0)), envelope("b", "b", Some(1))],
+        ..Default::default()
+    };
+    run(&pool, user, &changes).await;
+    assert_eq!(envelopes(&pool, user).await, ["a 0 f", "b 1 f"]);
+    let all = ["a 0 f", "b 1 f", "c 2 f", "d 3 f", "e 5 f"];
+    put(&pool, user, &[c.clone(), d]).await;
+    put(&pool, user, std::slice::from_ref(&a)).await;
+    assert_eq!(envelopes(&pool, user).await, all[..4]);
+
+    put(&pool, user, &[a, e]).await;
+    assert_eq!(envelopes(&pool, user).await, all);
+    let fresh = new_user(&pool, "c@example.com").await;
+    put(&pool, fresh, &[b, c]).await;
+    assert_eq!(envelopes(&pool, fresh).await, ["b 0 f", "c 1 f"]);
+    guard.drop_db(pool).await;
+}
+
+// R-070, D-16, D-17, D-19, A94: group and card account are resolved through the user's links,
+// null without a link. `icon` and `limit_cents` stay. A deleted envelope is created again.
+#[tokio::test]
+async fn envelope_records_resolve_links_and_keep_icon_and_limit() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    card(&pool, other, "a9").await;
+    let theirs = CategoryChanges {
+        groups: vec![group("g7", "Theirs", false, Some(0))],
+        envelopes: vec![envelope("c1", "Theirs", Some(0))],
+        ..Default::default()
+    };
+    run(&pool, other, &theirs).await;
+    let mut pay = envelope("c1", "Visa", Some(0));
+    pay.group_ynab_id = Some("g7".into());
+    pay.kind = EnvelopeKind::Payment;
+    pay.linked_account_ynab_id = Some("a9".into());
+    assert_eq!(put(&pool, user, std::slice::from_ref(&pay)).await, (1, 0));
+    let id = envelope_id(&pool, user, "c1").await;
+    let expected: Row = ("Visa".into(), None, "payment".into(), None, None, None);
+    assert_eq!(row(&pool, id).await, expected);
+
+    // The group record of the same change set is applied first.
+    let account = card(&pool, user, "a9").await;
+    let sql = "update envelopes set icon = '🛒', limit_cents = 5000 where id = $1";
+    sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    pay.name = String::new();
+    pay.sort_hint = None;
+    let changes = CategoryChanges {
+        groups: vec![group("g7", "Cards", false, None)],
+        envelopes: vec![pay.clone()],
+        ..Default::default()
+    };
+    run(&pool, user, &changes).await;
+    let (group_id, name) = (Some(linked(&pool, user, "g7").await), String::new());
+    let (icon, limit) = (Some("🛒".to_string()), Some(5000));
+    let expected: Row = (name, group_id, "payment".into(), Some(account), icon, limit);
+    assert_eq!(row(&pool, id).await, expected);
+    assert_eq!(envelope_id(&pool, user, "c1").await, id);
+    // A group id and an account id without a link clear both references.
+    pay.group_ynab_id = Some("g8".into());
+    pay.linked_account_ynab_id = Some("a8".into());
+    put(&pool, user, &[pay]).await;
+    let cleared = row(&pool, id).await;
+    assert_eq!((cleared.1, cleared.3, cleared.5), (None, None, Some(5000)));
+    let mut normal = envelope("c1", "Food", None);
+    normal.group_ynab_id = Some("g7".into());
+    put(&pool, user, std::slice::from_ref(&normal)).await;
+    let after = row(&pool, id).await;
+    assert_eq!((after.1, after.3), (group_id, None));
+    assert_eq!(after.2, "normal");
+    let their_row = row(&pool, envelope_id(&pool, other, "c1").await).await;
+    assert_eq!(their_row.0, "Theirs");
+
+    let sql = "delete from envelopes where id = $1";
+    sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    assert_eq!(put(&pool, user, &[normal]).await, (1, 0));
+    assert_eq!(envelopes(&pool, user).await, ["Food 0 f"]);
+    assert_ne!(envelope_id(&pool, user, "c1").await, id);
+    guard.drop_db(pool).await;
+}
+
+// R-071, R-164, D-46: an archived record sets `archived` and keeps the row and its
+// transactions. Each applied archived record counts, new or updated.
+#[tokio::test]
+async fn archived_envelopes_keep_their_rows_and_are_counted() {
+    let (pool, guard, user) = setup().await;
+    let [mut a, mut b, c] = ["a", "b", "c"].map(|id| envelope(id, id, None));
+    b.archived = true;
+    let first = [a.clone(), b.clone(), c.clone()];
+    assert_eq!(put(&pool, user, &first).await, (3, 1));
+    let id = envelope_id(&pool, user, "a").await;
+    let account = card(&pool, user, "a9").await;
+    let sql = "insert into transactions (user_id, account_id, date, amount_cents, envelope_id) \
+               values ($1, $2, '2026-03-01', -100, $3) returning id";
+    let query = sqlx::query_scalar(sql).bind(user).bind(account).bind(id);
+    let transaction: Uuid = query.fetch_one(&pool).await.unwrap();
+
+    // One updated to archived, one new archived, one updated and not archived.
+    a.archived = true;
+    let mut d = envelope("d", "d", None);
+    d.archived = true;
+    assert_eq!(put(&pool, user, &[a, d, c]).await, (3, 2));
+    let all = ["a 0 t", "b 1 t", "c 2 f", "d 4 t"];
+    assert_eq!(envelopes(&pool, user).await, all);
+    assert_eq!(envelope_id(&pool, user, "a").await, id);
+    let sql = "select envelope_id from transactions where id = $1";
+    let query = sqlx::query_scalar(sql).bind(transaction);
+    let kept: Option<Uuid> = query.fetch_one(&pool).await.unwrap();
+    assert_eq!(kept, Some(id));
+    b.archived = false;
+    assert_eq!(put(&pool, user, &[b]).await, (1, 0));
+    assert_eq!(envelopes(&pool, user).await[1], "b 1 f");
+    guard.drop_db(pool).await;
+}
+
+// R-073, D-19: an envelope without a link stays, also when a record has its name. An empty
+// change set writes nothing.
+#[tokio::test]
+async fn envelopes_without_a_link_are_not_changed() {
+    let (pool, guard, user) = setup().await;
+    let sql = "insert into envelopes (user_id, name, icon, limit_cents, sort_order) \
+               values ($1, 'Food', 'i', 9900, 7) returning id";
+    let query = sqlx::query_scalar(sql).bind(user);
+    let manual: Uuid = query.fetch_one(&pool).await.unwrap();
+    let before = row(&pool, manual).await;
+
+    assert_eq!(put(&pool, user, &[]).await, (0, 0));
+    assert_eq!(envelopes(&pool, user).await, ["Food 7 f"]);
+    let mut record = envelope("c1", "Food", None);
+    record.archived = true;
+    put(&pool, user, &[record]).await;
+    assert_eq!(envelopes(&pool, user).await, ["Food 7 f", "Food 8 t"]);
+    assert_eq!(row(&pool, manual).await, before);
+    assert_ne!(envelope_id(&pool, user, "c1").await, manual);
     guard.drop_db(pool).await;
 }
