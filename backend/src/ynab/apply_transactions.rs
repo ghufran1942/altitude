@@ -24,6 +24,9 @@ pub struct TransactionStats {
     /// Transaction rows removed by a delete, or because the transfer of the row is now on another
     /// row (R-189); a delete without a link or whose row is gone is not counted (R-190).
     pub deleted: u32,
+    /// Whole transactions that the mapping left out because a split part holds their transfer
+    /// (R-057, R-091).
+    pub transfer_counterparts: u32,
     /// Split records written, new or updated.
     pub splits_upserted: u32,
     /// Parts removed by a split delete (R-079), because they have no link and the run brings
@@ -64,7 +67,10 @@ pub async fn apply(
     user: Uuid,
     changes: &TransactionChanges,
 ) -> Result<TransactionStats, sqlx::Error> {
-    let mut stats = TransactionStats::default();
+    let mut stats = TransactionStats {
+        transfer_counterparts: changes.transfer_counterparts,
+        ..Default::default()
+    };
     let mut renamed_payees = Vec::new();
     for payee in &changes.payees {
         // The upsert overwrites the cached name, so the names are compared before it.
