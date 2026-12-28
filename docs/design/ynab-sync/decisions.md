@@ -422,3 +422,18 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (10 lines
 - A171. Known limit: Cloudflare ends a request after 125 s, and only an Enterprise plan can change that (https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/). When a run takes longer, the panel shows an error toast, but the run goes on and stores its result. The user reloads the page later and opens the panel again. This is unlikely: a YNAB request ends after 60 s (R-027), and a replace with 10 000 transactions must finish in 60 s (R-098). `backend/README.md` names the limit (R-112).
 
 **Rejected:** a list of the deleted parts in the report, because it would need a new report field and YNAB is the source of truth for the rows that it created (Q2, A118).
+
+## Addendum 2026-12-27: eighth gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (3 lines from the chains apply-transactions and test-pool). No question for the human was open.
+
+**Assumptions**
+
+- A172. Exception to R-081 and ST-27, accepted: a change set holds the delete of `b` and a transfer record `a` that names `b` as its other side. Each apply deletes the row and inserts it again, so its id, `created_at` and links differ after a second apply; account, amount, date, payee, note and cleared are equal.
+  - The app does not apply a change set twice: data and knowledge are stored in one transaction (D-9), and a replace deletes the rows first. Only a repeat by YNAB can cause it.
+  - What the user entered in payee, note, cleared, kind or parts is not lost through the exception: an update of the row overwrites or deletes it too (D-19, R-194). `import_hash` is empty on rows that the sync made.
+  - One value can be lost: the envelope of the row, when `a` is on a tracking account. An update would leave it (R-191). The transfer form of the app cannot set it, so it comes from YNAB, from the API, or from a row that the user first changed to `Spending / income`. After the delete of `b` the empty envelope is right for YNAB, because the category was that of `b` (R-180).
+- A173. `transactions.transfer_counterparts` is in the report and in the stored report (R-091, ST-28). The panel does not show it (R-176, A82). R05 adds it, because its test checks every key of the report. A step of its own would be the seventh of `sync-api`, whose steps fall into independent groups, and `chains.sh --strict` refuses that.
+- A174. The standby test in `ynab_scheduler.rs` makes its second pool with `full_pool` (R-218). R03 changes it, and `sync-api` goes after `test-pool`.
+
+**Rejected:** a sync that skips the delete of `b` when a record of the same change set names `b`. The row would keep the envelope of the deleted side when `a` is on a tracking account, against R-180.
