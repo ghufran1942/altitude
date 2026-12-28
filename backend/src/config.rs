@@ -78,6 +78,13 @@ impl YnabConfig {
     }
 }
 
+/// The period of the scheduler (R-110, D-73): the interval in minutes as a duration, or `None`
+/// when the sync is off or the interval is 0.
+pub fn scheduler_period(config: &Config) -> Option<std::time::Duration> {
+    let minutes = config.ynab.as_ref()?.interval_minutes;
+    (minutes > 0).then(|| std::time::Duration::from_secs(u64::from(minutes) * 60))
+}
+
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
@@ -256,6 +263,23 @@ mod tests {
                     "interval {text}, token {token:?}"
                 );
             }
+        }
+    }
+
+    // R-110, D-22, D-73, A142, A167: minutes as seconds; no period when off or when 0.
+    #[test]
+    fn scheduler_period_is_the_interval_in_minutes_or_none() {
+        let cases = [
+            (Some("tok"), "30", Some(1800)),
+            (Some("tok"), "5", Some(300)),
+            (Some("tok"), "0", None),
+            (None, "30", None),
+        ];
+        for (token, interval, secs) in cases {
+            let mut config = Config::for_tests();
+            config.ynab = values(token, Some("me@example.com"), None, Some(interval)).unwrap();
+            let period = secs.map(std::time::Duration::from_secs);
+            assert_eq!(scheduler_period(&config), period, "{token:?}, {interval}");
         }
     }
 }

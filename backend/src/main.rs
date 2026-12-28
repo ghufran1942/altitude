@@ -13,13 +13,15 @@
 use std::io::BufRead;
 use std::net::SocketAddr;
 
-use altitude_backend::config::YnabConfig;
+use altitude_backend::config::{scheduler_period, YnabConfig};
+use altitude_backend::ynab::scheduler::run_every;
 use altitude_backend::{import, realtime, AppState, Config};
 use anyhow::Context;
 use chrono::Duration;
 use clap::{Parser, Subcommand};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use tokio::task::JoinHandle;
 
 /// Altitude v2 backend.
 #[derive(Parser)]
@@ -203,6 +205,14 @@ fn build_config(args: ServeArgs, var: impl Fn(&str) -> Option<String>) -> anyhow
     })
 }
 
+/// Starts the scheduled sync (R-110, D-73). Returns `None` when the sync is off or its interval
+/// is 0.
+fn start_scheduler(pool: PgPool, config: &Config) -> Option<JoinHandle<()>> {
+    let period = scheduler_period(config)?;
+    let ynab = config.ynab.clone()?;
+    Some(tokio::spawn(run_every(pool, ynab, period)))
+}
+
 async fn serve(pool: PgPool, args: ServeArgs) -> anyhow::Result<()> {
     if args.jwt_secret.len() < 32 {
         anyhow::bail!("JWT_SECRET must have at least 32 bytes");
@@ -210,6 +220,7 @@ async fn serve(pool: PgPool, args: ServeArgs) -> anyhow::Result<()> {
     let bind = args.bind;
     let config = build_config(args, |name| std::env::var(name).ok())?;
     altitude_backend::migrate(&pool).await?;
+    start_scheduler(pool.clone(), &config);
 
     let hub = realtime::Hub::new();
     hub.start(pool.clone());
@@ -315,5 +326,23 @@ mod tests {
         std::env::remove_var("YNAB_SYNC_INTERVAL_MINUTES");
         let text = "YNAB_SYNC_INTERVAL_MINUTES must be 0 or 5..1440";
         assert_eq!(err.to_string(), text);
+    }
+
+    // R-110, D-73, A167: a loop that stays alive when the sync is on and the interval is
+    // not 0, and no task otherwise. The lazy pool is never used before the first period.
+    #[tokio::test]
+    async fn start_scheduler_starts_only_with_a_period() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .unwrap();
+        let config = |every| build_config(args("x".repeat(32)), vars(every)).unwrap();
+        let task = start_scheduler(pool.clone(), &config("30")).expect("on, 30");
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(start_scheduler(pool.clone(), &config("0")).is_none());
+        let off = build_config(args("x".repeat(32)), |_| None).unwrap();
+        assert!(start_scheduler(pool, &off).is_none());
     }
 }
