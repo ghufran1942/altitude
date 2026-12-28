@@ -1,5 +1,6 @@
 //! End to end: `POST /api/sync/ynab` with the full plan export, then the budget API (R-091,
-//! R-105, R-109, R-166) and the whole state against `expected.md` (R-113, R-164). Needs `sandbox/run.sh`.
+//! R-105, R-109, R-166), the whole state against `expected.md` (R-113, R-164), time zones (R-151), another
+//! user (R-114), a second replace (R-153) and a large plan (R-098). Needs `sandbox/run.sh`.
 
 mod common;
 mod fake_ynab;
@@ -11,6 +12,7 @@ use fake_ynab::FakeYnab;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use uuid::Uuid;
 
 const FULL: &str = include_str!("fixtures/ynab/plan_full.json");
 const DELTA: &str = include_str!("fixtures/ynab/plan_delta.json");
@@ -202,17 +204,22 @@ async fn state(app: &TestApp, user: &str, report: &Value) -> BTreeMap<&'static s
     ])
 }
 
+/// The name of each account, group and envelope of `state`, by its id.
+fn names<'a>(state: &'a BTreeMap<&str, Vec<Value>>) -> HashMap<&'a Value, &'a Value> {
+    ["Accounts", "Groups", "Envelopes"]
+        .iter()
+        .flat_map(|kind| &state[kind])
+        .map(|row| (&row["id"], &row["name"]))
+        .collect()
+}
+
 /// Compares `state` with the tables of the `## title` section of `expected.md`. The header of a
 /// table names the fields to compare; `x` also reads the field `x_id`.
 fn assert_listed(title: &str, state: &BTreeMap<&str, Vec<Value>>) {
     let heading = format!("\n## {title}\n");
     let section = EXPECTED.split_once(&heading).expect("section").1;
     let section = section.split("\n## ").next().unwrap();
-    let names: HashMap<&Value, &Value> = ["Accounts", "Groups", "Envelopes"]
-        .iter()
-        .flat_map(|kind| &state[kind])
-        .map(|row| (&row["id"], &row["name"]))
-        .collect();
+    let names = names(state);
     let cell = |row: &Value, column: &str| {
         let value = row.get(column).or_else(|| row.get(format!("{column}_id")));
         let value = value.unwrap_or_else(|| panic!("no field {column} in {row}"));
@@ -278,5 +285,209 @@ async fn delta_gives_the_state_of_the_expected_list() {
     assert_eq!((&run["status"], &run["report"]), (&json!("ok"), &report));
     let found = state(&app, &user, &report).await;
     assert_listed("After the delta of `plan_delta.json`", &found);
+    app.cleanup().await;
+}
+
+// R-151, S1-I36, S1-C17: both state tests, with their date `2026-01-01`, pass in a server process
+// east and west of UTC. The zone is set on a child of this test binary, so no other test sees it.
+#[test]
+fn dates_stay_the_same_in_every_time_zone() {
+    for zone in ["Pacific/Kiritimati", "Etc/GMT+12"] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("state_of_the_expected_list")
+            .env("TZ", zone)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "TZ={zone}: {text}");
+        assert!(
+            text.contains("test result: ok. 2 passed"),
+            "TZ={zone}: {text}"
+        );
+    }
+}
+
+/// Every row of every table of a user, as text.
+async fn rows_of(app: &TestApp, user: Uuid) -> Vec<String> {
+    let mut rows = Vec::new();
+    for table in "accounts category_groups envelopes transactions transaction_splits allocations \
+                  paychecks ynab_links ynab_payees ynab_sync_state"
+        .split_whitespace()
+    {
+        let sql = format!(
+            "select '{table} ' || to_jsonb(t)::text from {table} t where user_id = $1 order by 1"
+        );
+        let found: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(user)
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+        assert!(!found.is_empty(), "no row of the user in {table}");
+        rows.extend(found);
+    }
+    rows
+}
+
+/// Rows of another user in every table, with the YNAB ids and names of the fixtures. One split
+/// part has a link and one has none.
+const OTHER_ROWS: &str = "
+    insert into accounts (id, user_id, name) values (:1, :u, 'Checking'), (:2, :u, 'Savings');
+    insert into category_groups (id, user_id, name) values (:3, :u, 'Home');
+    insert into envelopes (id, user_id, name, group_id) values (:4, :u, 'Groceries', :3);
+    insert into transactions (id, user_id, account_id, date, amount_cents, payee)
+        values (:5, :u, :1, '2026-03-05', -15000, 'Grocer');
+    insert into transaction_splits (id, user_id, transaction_id, amount_cents, envelope_id,
+        transfer_account_id) values (:6, :u, :5, -5000, :4, null), (:7, :u, :5, -10000, null, :2);
+    insert into allocations (user_id, month, envelope_id, amount_cents)
+        values (:u, '2026-03', :4, 999);
+    insert into paychecks (user_id, splits)
+        values (:u, jsonb_build_array(jsonb_build_object('envelope_id', :4, 'cents', 1)));
+    insert into ynab_payees (user_id, ynab_id, name) values (:u, 'p-shop', 'Grocer');
+    insert into ynab_links (user_id, kind, ynab_id, altitude_id, payee_ynab_id) values
+        (:u, 'account', 'a-chk', :1, null), (:u, 'category_group', 'g-home', :3, null),
+        (:u, 'category', 'c-food', :4, null), (:u, 'transaction', 't-split', :5, 'p-shop'),
+        (:u, 'transaction', 't-save-in', :5, null), (:u, 'subtransaction', 's-rent', :6, null);
+    insert into ynab_sync_state (user_id, plan_id, plan_name, server_knowledge)
+        values (:u, 'bobs-plan', 'Bob', 7);";
+
+// R-114, ST-25, A1: a replace and a delta change no row of another user.
+#[tokio::test]
+async fn a_replace_and_a_delta_leave_the_rows_of_another_user() {
+    let export = answer(&format!("/{PLAN}"), FULL);
+    let delta = answer(&format!("/{PLAN}?last_knowledge_of_server=100"), DELTA);
+    let (app, user, _fake) = setup(vec![answer("", ONE_PLAN), export, delta]).await;
+    app.signup("bob@example.com", "password-1").await;
+    let bob: Uuid = sqlx::query_scalar("select id from users where email = 'bob@example.com'")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let mut seed = OTHER_ROWS.replace(":u", &format!("'{bob}'"));
+    for n in 1..=7 {
+        let id = format!("'00000000-0000-4000-8000-00000000000{n}'");
+        seed = seed.replace(&format!(":{n}"), &id);
+    }
+    sqlx::raw_sql(&seed).execute(&app.pool).await.unwrap();
+    let before = rows_of(&app, bob).await;
+    for body in [json!({"replace": true}), json!({})] {
+        let (status, report) = sync(&app, &user, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(rows_of(&app, bob).await, before, "after {body}");
+    }
+    app.cleanup().await;
+}
+
+/// The rows of `state`, the links and the payee names, without ids and `created_at`. A reference
+/// to an account, group or envelope shows as the name of that row.
+async fn without_ids(app: &TestApp, user: &str, report: &Value) -> Vec<String> {
+    let state = state(app, user, report).await;
+    let names = names(&state);
+    let mut rows: Vec<String> = sqlx::query_scalar(
+        "select concat_ws(' ', 'link', kind, ynab_id, payee_ynab_id) from ynab_links
+         union all select concat_ws(' ', 'payee', ynab_id, name) from ynab_payees",
+    )
+    .fetch_all(&app.pool)
+    .await
+    .unwrap();
+    for (kind, found) in &state {
+        for row in found {
+            let mut row = row.as_object().unwrap().clone();
+            // The parts are rows of their own; the parts inside a transaction carry ids.
+            row.retain(|key, _| !["id", "created_at", "splits"].contains(&key.as_str()));
+            for value in row.values_mut() {
+                if let Some(name) = names.get(value) {
+                    *value = (*name).clone();
+                }
+            }
+            rows.push(format!("{kind} {}", Value::Object(row)));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+// R-153, ST-27, D-6: a second replace with the same export gives the same rows.
+#[tokio::test]
+async fn a_second_replace_gives_the_same_rows() {
+    let export = answer(&format!("/{PLAN}"), FULL);
+    let (app, user, _fake) = setup(vec![answer("", ONE_PLAN), export]).await;
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let (status, report) = sync(&app, &user, Some(json!({"replace": true}))).await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        let rows = without_ids(&app, &user, &report).await;
+        let accounts = list(&app, &user, "/api/accounts").await;
+        let id = one(&accounts, "name", &json!("Checking"))["id"].clone();
+        runs.push((report, rows, id));
+    }
+    assert_eq!(runs[1].0, runs[0].0);
+    assert_eq!(runs[1].1, runs[0].1);
+    // The second run made the rows again, so the comparison is not of one set with itself.
+    assert_ne!(runs[1].2, runs[0].2);
+    app.cleanup().await;
+}
+
+/// A plan with 200 categories in 24 months and 10 000 transactions of -1.00 on one account, of
+/// which the first 1 000 have 2 parts each.
+fn large_export() -> String {
+    let category = |c: u32| {
+        json!({"id": format!("c{c}"), "category_group_id": "g", "name": format!("Category {c}"),
+            "hidden": false, "internal": false, "budgeted": 1000, "activity": 0, "balance": 0,
+            "deleted": false})
+    };
+    let categories: Vec<Value> = (0..200).map(category).collect();
+    let months: Vec<Value> = (0..24)
+        .map(|m| {
+            let date = format!("{}-{:02}-01", 2025 + m / 12, m % 12 + 1);
+            json!({"month": date, "income": 0, "budgeted": 0, "activity": 0, "to_be_budgeted": 0,
+                "deleted": false, "categories": categories})
+        })
+        .collect();
+    let transactions: Vec<Value> = (0..10_000)
+        .map(|t| {
+            let date = format!("{}-{:02}-15", 2025 + t % 24 / 12, t % 12 + 1);
+            json!({"id": format!("t{t}"), "date": date, "amount": -1000, "cleared": "cleared",
+                "approved": true, "account_id": "a", "payee_id": "p",
+                "category_id": format!("c{}", t % 200), "deleted": false})
+        })
+        .collect();
+    let parts: Vec<Value> = (0..2_000)
+        .map(|s| {
+            json!({"id": format!("s{s}"), "transaction_id": format!("t{}", s / 2),
+                "amount": -500, "category_id": format!("c{}", s % 200), "deleted": false})
+        })
+        .collect();
+    let mut export: Value = serde_json::from_str(FULL).unwrap();
+    let plan = &mut export["data"]["plan"];
+    plan["accounts"] = json!([{"id": "a", "name": "Checking", "type": "checking",
+        "on_budget": true, "closed": false, "balance": -10_000_000,
+        "cleared_balance": -10_000_000, "uncleared_balance": 0, "deleted": false}]);
+    plan["payees"] = json!([{"id": "p", "name": "Grocer", "deleted": false, "hidden": false}]);
+    plan["category_groups"] =
+        json!([{"id": "g", "name": "All", "hidden": false, "internal": false, "deleted": false}]);
+    plan["categories"] = json!(categories);
+    plan["months"] = json!(months);
+    plan["transactions"] = json!(transactions);
+    plan["subtransactions"] = json!(parts);
+    export.to_string()
+}
+
+// R-098, D-9, S1-C11: a large replace finishes in at most 60 s (release build).
+#[tokio::test]
+#[ignore = "T3: times a 10 000-transaction replace against the wall clock (R-098)"]
+async fn a_large_replace_finishes_within_60_seconds() {
+    let export = answer(&format!("/{PLAN}"), &large_export());
+    let (app, user, _fake) = setup(vec![answer("", ONE_PLAN), export]).await;
+    let started = std::time::Instant::now();
+    let (status, report) = sync(&app, &user, Some(json!({"replace": true}))).await;
+    let elapsed = started.elapsed();
+    println!("large replace: {elapsed:?}");
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["months"]["allocations_upserted"], 4800);
+    assert_eq!(report["categories"]["envelopes_upserted"], 200);
+    assert_eq!(report["transactions"]["upserted"], 10_000);
+    assert_eq!(report["transactions"]["splits_upserted"], 2_000);
+    assert_eq!(report["transactions"]["split_sum_mismatches"], 0);
+    assert_eq!(report["balance_differences"], json!([]));
+    assert!(elapsed <= std::time::Duration::from_secs(60), "{elapsed:?}");
     app.cleanup().await;
 }
