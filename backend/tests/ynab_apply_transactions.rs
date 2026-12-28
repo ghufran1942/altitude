@@ -1,6 +1,6 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
 //! R-188, R-189, R-190, R-191, R-192), split upserts (R-078, R-193) and the parts without a link
-//! (R-213, R-223).
+//! (R-213, R-223) and split deletes (R-079).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -1250,5 +1250,121 @@ async fn ids_of_parts_that_are_gone_stay_known() {
     assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
     assert_eq!(upsert(&pool, user, &[record("t1", "a1")]).await, (1, 0));
     assert_eq!(known_part_ids(&pool, user).await, ["s1", "s2"]);
+    guard.drop_db(pool).await;
+}
+
+// R-079, R-073, A19, D-54, A153, ST-25: a split delete removes the named part and its link and
+// counts it. An unknown id and a deleted id change nothing. The link of a part that is gone is
+// removed and not counted. Every other row stays: the parent, the other parts, a transaction link
+// with the same id and another user's part with the same id.
+#[tokio::test]
+async fn split_deletes_remove_only_the_named_part_and_its_link() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let parts = [Some("s1"), Some("s2"), None, Some("s3")];
+    linked_row(&pool, other, theirs, &["t1"], &parts).await;
+    let made = linked_row(&pool, user, account, &["t1", "s1"], &parts).await;
+    delete_by_id(&pool, "transaction_splits", made[4]).await;
+
+    let mut expected = everything(&pool).await;
+    // The id to delete, the part that goes with it, its rows and links, and the count.
+    let cases = [
+        ("s404", None, 0, 0),
+        ("s1", Some(made[1]), 2, 1),
+        ("s3", Some(made[4]), 1, 0),
+        ("s1", None, 0, 0),
+    ];
+    for (ynab_id, gone, lines, count) in cases {
+        let changes = TransactionChanges {
+            split_deletes: vec![ynab_id.into()],
+            ..Default::default()
+        };
+        let counts = part_counts(&pool, user, &changes).await;
+        assert_eq!(counts, (count, 0, 0), "delete {ynab_id}");
+        let total = expected.len();
+        if let Some(part) = gone {
+            expected.retain(|line| !line.contains(&part.to_string()));
+        }
+        assert_eq!(total - expected.len(), lines, "delete {ynab_id}");
+        assert_eq!(everything(&pool).await, expected, "delete {ynab_id}");
+    }
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-079, R-213, D-54, D-56: split deletes come before the split upserts. A new part goes
+// after the parts that stay, not after a deleted one, and a part deleted and brought by one change
+// set is made again. `splits_deleted` adds the deleted part and the part without a link.
+#[tokio::test]
+async fn split_deletes_are_applied_before_split_upserts() {
+    let (pool, guard, user) = setup().await;
+    named(&pool, user, LinkKind::Account, "a1").await;
+    let parts = [split("s1", "t1"), split("s2", "t1")];
+    apply_parts(&pool, user, &[record("t1", "a1")], &parts).await;
+    let row = linked(&pool, user, "t1").await.0;
+    let first = part(&pool, user, "s1").await.0;
+    sqlx::query(
+        "insert into transaction_splits (user_id, transaction_id, amount_cents, sort_order) \
+         values ($1, $2, -625, 5)",
+    )
+    .bind(user)
+    .bind(row)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let changes = TransactionChanges {
+        split_deletes: vec!["s2".into()],
+        splits: vec![split("s3", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (2, 1, 0));
+    let third = part(&pool, user, "s3").await;
+    assert_eq!(third.1["sort_order"], 1);
+    assert_eq!(part_ids(&pool, row).await, vec![first, third.0]);
+
+    let again = TransactionChanges {
+        split_deletes: vec!["s3".into()],
+        splits: vec![split("s3", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &again).await, (1, 1, 0));
+    let remade = part(&pool, user, "s3").await;
+    assert_ne!(remade.0, third.0);
+    assert_eq!(part_ids(&pool, row).await, vec![first, remade.0]);
+    guard.drop_db(pool).await;
+}
+
+// R-188, R-079, D-54, A95: transaction deletes and upserts come before the split deletes, so a
+// part that went with its row is not counted again. The split upserts find a new parent.
+#[tokio::test]
+async fn transaction_changes_are_applied_before_split_changes() {
+    let (pool, guard, user) = setup().await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let gone = linked_row(&pool, user, account, &["u"], &[Some("su")]).await;
+    linked_row(&pool, user, account, &["a"], &[]).await;
+    linked_row(&pool, user, account, &["b"], &[Some("sb")]).await;
+
+    let changes = TransactionChanges {
+        deletes: vec!["u".into()],
+        upserts: vec![transfer("a", Some("b"), "a1"), record("t1", "a1")],
+        split_deletes: vec!["su".into(), "sb".into()],
+        splits: vec![split("s1", "t1")],
+        ..Default::default()
+    };
+    let stats = run(&pool, user, &changes).await;
+    assert_eq!((stats.deleted, stats.upserted), (2, 2));
+    assert_eq!((stats.splits_deleted, stats.splits_upserted), (0, 1));
+    assert_eq!(part_ids(&pool, gone[0]).await, Vec::<Uuid>::new());
+    let parent = linked(&pool, user, "t1").await.0;
+    let made = part(&pool, user, "s1").await.0;
+    assert_eq!(part_ids(&pool, parent).await, vec![made]);
+    let left: i64 = sqlx::query_scalar("select count(*) from transactions where id = $1")
+        .bind(gone[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
     guard.drop_db(pool).await;
 }

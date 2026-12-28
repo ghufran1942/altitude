@@ -26,7 +26,9 @@ pub struct TransactionStats {
     pub deleted: u32,
     /// Split records written, new or updated.
     pub splits_upserted: u32,
-    /// Parts removed because they have no link and the run brings parts for their row (R-213).
+    /// Parts removed by a split delete (R-079), or because they have no link and the run brings
+    /// parts for their row (R-213). A split delete without a link or whose part is gone is not
+    /// counted, nor is a part that goes with its row.
     pub splits_deleted: u32,
     /// Split records not written because their parent has no link, no row, or a row of a kind
     /// other than `normal` (R-193, D-58).
@@ -47,9 +49,10 @@ struct LinkedIds {
 /// Writes the payee records to the `ynab_payees` cache and removes the deleted ones (R-080, D-3,
 /// D-32), then applies the transaction deletes (R-077), then inserts or updates each transaction
 /// record through its link (R-074, D-19). The deletes come first, so that a delete of one side of
-/// a pair does not remove the row of the live side (R-188, D-54). The split records come last,
-/// because their parents can be new in the same run (R-078). Before the first of them is written,
-/// the parts without a link of all their parents are deleted (R-213, D-64).
+/// a pair does not remove the row of the live side (R-188, D-54). Then come the split deletes
+/// (R-079). The split records come last, because their parents can be new in the same run (R-078).
+/// Before the first of them is written, the parts without a link of all their parents are deleted
+/// (R-213, D-64).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
@@ -95,6 +98,11 @@ pub async fn apply(
                 stats.upserted += 1;
             }
             None => stats.skipped += 1,
+        }
+    }
+    for ynab_id in &changes.split_deletes {
+        if delete_split(&mut *conn, user, ynab_id).await? {
+            stats.splits_deleted += 1;
         }
     }
     let mut parents = HashSet::new();
@@ -367,6 +375,31 @@ async fn split_parent(
         .bind(TxKind::Normal.as_str())
         .fetch_optional(&mut *conn)
         .await
+}
+
+/// Deletes the part linked to a YNAB id, and the link (R-079); `false` when there is no link or
+/// the part no longer exists. The link of a part that is gone is deleted too (D-72).
+async fn delete_split(
+    conn: &mut PgConnection,
+    user: Uuid,
+    ynab_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let linked = link_get(&mut *conn, user, LinkKind::Subtransaction, ynab_id).await?;
+    let Some(id) = linked else {
+        return Ok(false);
+    };
+    let result = sqlx::query("delete from transaction_splits where user_id = $1 and id = $2")
+        .bind(user)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("delete from ynab_links where user_id = $1 and kind = $2 and ynab_id = $3")
+        .bind(user)
+        .bind(LinkKind::Subtransaction.as_str())
+        .bind(ynab_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Deletes the parts of a row that no link names and returns their number (R-213, D-64). An edit
