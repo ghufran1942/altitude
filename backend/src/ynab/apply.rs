@@ -83,8 +83,8 @@ pub async fn load_known(conn: &mut PgConnection, user: Uuid) -> Result<Known, sq
 
 /// Delete the user's transactions, allocations, envelopes, category groups, accounts, YNAB links
 /// and YNAB payees before a replace sync, in foreign key order. The split parts go with their
-/// transactions (`on delete cascade`). Step S24 adds the reset of `paychecks.splits`, which
-/// completes R-065 and D-6.
+/// transactions (`on delete cascade`). The user's `paychecks.splits` becomes `[]`, because it
+/// names deleted accounts; the other paycheck columns stay (R-065, D-6).
 pub async fn replace_all(conn: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
     let statements = [
         "delete from transactions where user_id = $1",
@@ -94,6 +94,7 @@ pub async fn replace_all(conn: &mut PgConnection, user: Uuid) -> Result<(), sqlx
         "delete from accounts where user_id = $1",
         "delete from ynab_links where user_id = $1",
         "delete from ynab_payees where user_id = $1",
+        "update paychecks set splits = '[]'::jsonb where user_id = $1",
     ];
     for sql in statements {
         sqlx::query(sql).bind(user).execute(&mut *conn).await?;
