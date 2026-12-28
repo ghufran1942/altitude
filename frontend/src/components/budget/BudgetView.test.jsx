@@ -492,6 +492,49 @@ describe("BudgetView: YNAB sync", () => {
     expect(screen.queryByText("payee december")).not.toBeInTheDocument();
   });
 
+  // R-220, D-50: the December reload of a run answers after November is on show.
+  it.each([
+    ["transactions first", ["rows", "assigned"]],
+    ["allocations first", ["assigned", "rows"]],
+  ])("keeps the month on show when the answers of another month arrive late, %s", async (_case, order) => {
+    const { resolve } = await startFilteredRun();
+    const late = {
+      rows: [spend("d1", "e1", 30000), spend("d2", null, 500)],
+      assigned: [allocation("e1", 25000)],
+    };
+    const answer = {};
+    const pending = (name) => new Promise((done) => { answer[name] = () => done(late[name]); });
+    const december = { rows: pending("rows"), assigned: pending("assigned") };
+    store.listMonth.mockImplementation(async (_u, month) =>
+      month === "2026-12" ? december.rows : [spend("n1", "e1", 10000)]);
+    store.listAllocations.mockImplementation(async (_u, month) =>
+      month === "2026-12" ? december.assigned : [allocation("e1", 40000, month)]);
+
+    await act(async () => resolve({}));
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-12"]);
+    expect(store.listAllocations.mock.lastCall).toEqual(["u1", "2026-12"]);
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText("assigned $400.00")).toBeInTheDocument();
+
+    const onScreen = async () => ({
+      payees: screen.queryAllByText(/^payee /).map((el) => el.textContent),
+      count: screen.getByText(/^Transactions · /).textContent,
+      spent: screen.getByText("Spent").nextSibling.textContent,
+      reference: reference(await rowOf("Groceries")),
+      bar: barWidth(await rowOf("Groceries")),
+    });
+    const november = {
+      payees: ["payee n1"], count: "Transactions · 1", spent: "$100.00",
+      reference: "assigned $400.00", bar: "25%",
+    };
+    expect(await onScreen()).toEqual(november);
+    for (const name of order) {
+      await act(async () => answer[name]());
+      expect(await onScreen()).toEqual(november);
+    }
+  });
+
   // R-200, D-62, E6: a reload that fails after a run is one toast, never a rejection.
   it.each([
     ["the accounts", ["listAccounts"]],
@@ -533,6 +576,93 @@ describe("BudgetView: YNAB sync", () => {
     click("Replace and sync");
     expect(await screen.findByText("By envelope")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Set up my budget" })).not.toBeInTheDocument();
+  });
+  const FAILED = "load budget: boom";
+  const tryAgain = () => screen.queryByRole("button", { name: "Try again" });
+
+  /* A budget whose first read of the month fails, so the error screen is on show. */
+  async function failedLoad() {
+    store.listMonth.mockRejectedValueOnce(new Error(FAILED));
+    const onToast = renderView({ transactions: [spend("t1", null, 100)] });
+    // renderView sets the lasting answer; the rejection queued above goes first.
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    return onToast;
+  }
+
+  // R-221, D-62.
+  it("shows the budget when Try again succeeds after a failed load", async () => {
+    const onToast = await failedLoad();
+
+    click("Try again");
+    expect(await screen.findByText("payee t1")).toBeInTheDocument();
+    expect(screen.getByText("By envelope")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(tryAgain()).not.toBeInTheDocument();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  // R-221: without accounts, a successful reload ends on the setup screen.
+  it("shows the setup screen when Try again succeeds and there are no accounts", async () => {
+    store.listEnvelopes.mockRejectedValueOnce(new Error(FAILED));
+    renderView({ accounts: [] });
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+
+    click("Try again");
+    expect(await setupScreen()).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(tryAgain()).not.toBeInTheDocument();
+  });
+
+  // R-221, D-62: a failed reload keeps the first error and reports its own in one toast.
+  it("keeps the error screen and sends one toast when Try again fails", async () => {
+    const onToast = await failedLoad();
+    store.listMonth.mockRejectedValue(new Error("reload budget: boom"));
+
+    click("Try again");
+    await waitFor(() => expect(onToast).toHaveBeenCalled());
+    await act(async () => {});
+    expect(onToast.mock.calls).toEqual([["reload budget: boom"]]);
+    expect(screen.getByText(FAILED)).toBeInTheDocument();
+    expect(tryAgain()).toBeInTheDocument();
+    expect(screen.queryByText("By envelope")).not.toBeInTheDocument();
+  });
+
+  // R-221: the reload after a run is of November, the month on show.
+  it("leaves the error screen when a run ends well and the month on show reloads", async () => {
+    const { resolve } = await startFilteredRun();
+    store.listMonth.mockRejectedValue(new Error(FAILED));
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+    store.listMonth.mockResolvedValue([spend("n1", null, 100)]);
+
+    await act(async () => resolve({}));
+    expect(await screen.findByText("payee n1")).toBeInTheDocument();
+    expect(screen.getByText("November 2026")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).not.toBeInTheDocument();
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-11"]);
+  });
+
+  // R-221, R-220: the December reload of a run answers after November has failed.
+  it("keeps the error of November when a reload of December succeeds late", async () => {
+    const { resolve } = await startFilteredRun();
+    let answerDecember;
+    const december = new Promise((done) => { answerDecember = done; });
+    store.listMonth.mockImplementation(async (_u, month) => {
+      if (month === "2026-12") return december;
+      throw new Error(FAILED);
+    });
+
+    await act(async () => resolve({}));
+    expect(store.listMonth.mock.lastCall).toEqual(["u1", "2026-12"]);
+    click("Close");
+    click("Previous month");
+    expect(await screen.findByText(FAILED)).toBeInTheDocument();
+
+    await act(async () => answerDecember([spend("d1", null, 100)]));
+    expect(screen.getByText(FAILED)).toBeInTheDocument();
+    expect(tryAgain()).toBeInTheDocument();
+    expect(screen.queryByText("payee d1")).not.toBeInTheDocument();
   });
 });
 
