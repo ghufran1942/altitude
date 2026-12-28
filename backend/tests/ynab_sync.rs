@@ -11,7 +11,6 @@ use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::ynab::model::SyncMode;
 use altitude_backend::ynab::sync::{run_sync, status, sync_user, SyncError, SyncStatus};
 use fake_ynab::FakeYnab;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -728,10 +727,7 @@ async fn run_on_standby_returns_standby() {
     .await
     .unwrap();
     // The search path applies to new connections only.
-    let standby = PgPoolOptions::new()
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
+    let standby = common::full_pool((*pool.connect_options()).clone()).await;
     let in_recovery: bool = sqlx::query_scalar("select pg_is_in_recovery()")
         .fetch_one(&standby)
         .await
