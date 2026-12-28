@@ -12,6 +12,16 @@ const label = (C) => ({ fontSize: 12, color: C.muted, marginBottom: 4, display: 
 
 /* ---------------- transaction form ---------------- */
 
+/** Amount text → cents with the sign of `direction`; text without a number counts as 0. */
+function signedCents(amount, direction) {
+  const cents = Math.abs(parseMoney(amount) ?? 0);
+  return direction === "out" ? -cents : cents;
+}
+
+/** The parts with the opposite sign; a part of 0 stays 0 (never -0). */
+const negateParts = (parts) =>
+  parts.map((part) => ({ ...part, amount_cents: -part.amount_cents || 0 }));
+
 /**
  * One form for both new and existing rows. `direction` keeps the sign out of
  * the user's hands — typing a minus in an amount field is a common way to
@@ -42,8 +52,17 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const btn = smallBtn(C, font);
   const isTransfer = kind === "transfer";
   const isSplit = !isTransfer && parts.length > 0;
-  const typedCents = Math.abs(parseMoney(amount) ?? 0);
-  const amountCents = direction === "out" ? -typedCents : typedCents;
+  const amountCents = signedCents(amount, direction);
+
+  /* SplitEditor shows the parts relative to the sign of the amount, and an
+     amount of 0 counts as positive. When that sign changes, the parts change
+     with it, also while a transfer hides them. */
+  const changeAmount = (nextAmount, nextDirection) => {
+    const nextCents = signedCents(nextAmount, nextDirection);
+    setAmount(nextAmount);
+    setDirection(nextDirection);
+    if ((nextCents < 0) !== (amountCents < 0)) setParts(negateParts(parts));
+  };
 
   const submit = async () => {
     if (amountCents === 0) { setError("Enter an amount"); return; }
@@ -90,13 +109,13 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
         <div>
           <span style={label(C)}>Amount</span>
           <div style={{ display: "flex", gap: 6 }}>
-            <input value={amount} onChange={(e) => setAmount(e.target.value)}
+            <input value={amount} onChange={(e) => changeAmount(e.target.value, direction)}
               onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
               placeholder="0.00" inputMode="decimal" style={{ ...f, flex: 1 }} />
             {!isTransfer && (
               <div style={{ display: "flex", gap: 3 }}>
                 {[["out", "−"], ["in", "+"]].map(([d, t]) => (
-                  <button key={d} onClick={() => setDirection(d)} aria-label={d === "out" ? "Outflow" : "Inflow"}
+                  <button key={d} onClick={() => changeAmount(amount, d)} aria-label={d === "out" ? "Outflow" : "Inflow"}
                     style={{ ...btn, padding: "5px 9px", fontSize: 14,
                       border: `1px solid ${direction === d ? C.accent : C.border}`,
                       background: direction === d ? C.accent : "transparent",
@@ -487,8 +506,9 @@ export function EnvelopeManager({ C, font, envelopes, groups, spending, onCreate
       {groupError && <div style={{ fontSize: 12, color: C.danger, marginTop: 8 }}>{groupError}</div>}
       <div style={{ fontSize: 12, color: C.muted, marginTop: 12, lineHeight: 1.6 }}>
         A monthly limit turns that envelope's bar into progress against the limit and
-        warns you once the month's spending goes past it. Leave it blank to fall back
-        to the trailing three-month average instead.
+        warns you once the month's spending goes past it. Leave it blank to use
+        the amount assigned for the month, or the trailing three-month average when
+        there is none.
         <br />
         Archiving an envelope hides it from the pickers but keeps every past transaction
         attached to it.

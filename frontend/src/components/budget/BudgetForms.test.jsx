@@ -142,6 +142,31 @@ describe("EnvelopeManager: new group", () => {
   });
 });
 
+describe("EnvelopeManager: archived groups and help text", () => {
+  // R-141: an archived group is offered only to the envelope that is in it now.
+  it.each([["h", ["No group", "G", "H"]], ["g", ["No group", "G"]]])(
+    "offers for an envelope in group %s the active groups and its own", async (group_id, names) => {
+      store.listCategoryGroups.mockResolvedValue([group("g", "G", 0),
+        { ...group("h", "H", 1), archived: true }, { ...group("k", "K", 2), archived: true }]);
+      await openManager({ group_id });
+      expect([...groupSelect().options].map((o) => o.textContent)).toEqual(names);
+    });
+
+  // R-224, D-21: the help text names the two sources of a blank limit.
+  it("says what a blank limit uses", async () => {
+    await openManager();
+    const help = screen.getByText(/A monthly limit turns/);
+    for (const sentence of [
+      "A monthly limit turns that envelope's bar into progress against the limit and "
+        + "warns you once the month's spending goes past it.",
+      "Leave it blank to use the amount assigned for the month, or the trailing three-month "
+        + "average when there is none.",
+      "Archiving an envelope hides it from the pickers but keeps every past transaction attached to it.",
+    ]) expect(help).toHaveTextContent(sentence);
+    expect(help).not.toHaveTextContent("fall back");
+  });
+});
+
 const ACCOUNTS = [{ id: "a1", name: "Checking" }, { id: "a2", name: "Old savings", archived: true }];
 const ENVELOPES = [envelope("e1", "Groceries"), envelope("e2", "Old", { archived: true }),
   envelope("e3", "Card", { kind: "payment" })];
@@ -298,5 +323,90 @@ describe("TransactionForm: split", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0][0]).toMatchObject({ amount_cents: -12000, envelope_id: null });
     expect(onSave.mock.calls[0][0].splits.map((p) => p.amount_cents)).toEqual([-6000, -6000]);
+  });
+});
+
+const fields = () => [field(1).value, field(2).value];
+const saved = (onSave) => onSave.mock.calls[0][0];
+/** A stored row of -100.00: -60.00 in `e1` and a transfer part of -40.00. */
+const mixedParts = (sign, envelope_id = "e1") =>
+  [part(sign * 6000, { envelope_id }), part(sign * 4000, { transfer_account_id: "a2" })];
+const mixedRow = (sign = -1) => ({ ...splitRow(), amount_cents: sign * 10000, splits: mixedParts(sign) });
+
+describe("TransactionForm: sign of the parts", () => {
+  // R-215, D-66: the parts follow the sign of the transaction, so the fields do not change.
+  // `envelope` null: part 1 is also edited, so that the parts differ from the stored ones.
+  it.each([
+    ["Inflow", ["Inflow"], 1, "e1"],
+    ["Inflow and back to Outflow", ["Inflow", "Outflow"], -1, null],
+    ["Outflow, which is already chosen", ["Outflow"], -1, null],
+  ])("keeps the fields and signs the parts for %s", async (_case, clicks, sign, envelope) => {
+    const { user, onSave } = openForm(mixedRow());
+    if (envelope === null) await user.selectOptions(partSelect(1), "");
+    for (const name of clicks) {
+      await user.click(button(name));
+      expect(fields()).toEqual(["60.00", "40.00"]);
+    }
+    await save(user);
+    expect(saved(onSave).amount_cents).toBe(sign * 10000);
+    expect(saved(onSave).splits).toEqual(mixedParts(sign, envelope));
+  });
+
+  // R-215, A115: an outflow amount that becomes empty or 0 changes the sign the editor sees.
+  it.each([["empty", ""], ["0", "0"]])(
+    "keeps the fields while the outflow amount is %s and after it", async (_case, text) => {
+      const { user, onSave } = openForm(mixedRow());
+      await user.selectOptions(partSelect(1), "");
+      for (const value of [text, "100"]) {
+        fireEvent.change(total(), { target: { value } });
+        expect(fields()).toEqual(["60.00", "40.00"]);
+      }
+      await save(user);
+      expect(saved(onSave).splits).toEqual(mixedParts(-1, null));
+    });
+
+  // R-215: an empty inflow amount has the same sign for the editor, so nothing is negated.
+  it("leaves the parts when an inflow amount is emptied", () => {
+    openForm(mixedRow(1));
+    fireEvent.change(total(), { target: { value: "" } });
+    expect(fields()).toEqual(["60.00", "40.00"]);
+  });
+
+  // R-215, A115: with no amount, a change of direction does not change the sign the editor sees.
+  it("negates once when the direction changes while the amount is empty", async () => {
+    const { user, onSave } = openForm(mixedRow());
+    await user.clear(total());
+    await user.click(button("Inflow"));
+    expect(fields()).toEqual(["60.00", "40.00"]);
+    await user.type(total(), "100");
+    await save(user);
+    expect(saved(onSave).splits).toEqual(mixedParts(1));
+  });
+
+  // R-215, A115: parts typed before the amount take the sign of the outflow.
+  it("signs parts that were typed before the amount", async () => {
+    const { user, onSave } = openForm();
+    await user.click(button("Split"));
+    await user.type(field(1), "60");
+    await user.type(field(2), "40");
+    await user.type(total(), "100");
+    expect(fields()).toEqual(["60", "40"]);
+    await save(user);
+    expect(saved(onSave).splits).toEqual([part(-6000), part(-4000)]);
+  });
+
+  // R-215: a part of the opposite sign stays opposite; a part of 0 stays 0, not -0.
+  it.each([
+    ["of the opposite sign", -5000, 1000, "-10.00"],
+    ["of 0", -6000, 0, ""],
+  ])("keeps a part %s as it is on screen", async (_case, amount_cents, second, text) => {
+    const { user, onSave } = openForm({ ...splitRow(), amount_cents,
+      splits: [part(-6000), part(second)] });
+    expect(fields()).toEqual(["60.00", text]);
+    await user.click(button("Inflow"));
+    expect(fields()).toEqual(["60.00", text]);
+    await save(user);
+    expect(saved(onSave).amount_cents).toBe(-amount_cents);
+    expect(saved(onSave).splits).toEqual([part(6000), part(second === 0 ? 0 : -second)]);
   });
 });
