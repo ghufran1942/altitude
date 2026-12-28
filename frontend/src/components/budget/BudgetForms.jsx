@@ -22,6 +22,13 @@ function signedCents(amount, direction) {
 const negateParts = (parts) =>
   parts.map((part) => ({ ...part, amount_cents: -part.amount_cents || 0 }));
 
+/** True for the same stored parts in the same order, with the same amounts and envelopes. */
+const sameParts = (before, after) =>
+  before.length === after.length && before.every((part, i) =>
+    part.id === after[i].id
+    && part.amount_cents === after[i].amount_cents
+    && part.envelope_id === after[i].envelope_id);
+
 /**
  * One form for both new and existing rows. `direction` keeps the sign out of
  * the user's hands — typing a minus in an amount field is a common way to
@@ -42,7 +49,8 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const [accountId, setAccountId] = useState(start.account_id || live[0]?.id || "");
   const [envelopeId, setEnvelopeId] = useState(start.envelope_id || "");
   // The parts of a split; empty when the transaction is not split.
-  const [parts, setParts] = useState(start.splits || []);
+  const [openedParts] = useState(start.splits || []);
+  const [parts, setParts] = useState(openedParts);
   const [kind, setKind] = useState(start.kind || "normal");
   const [transferTo, setTransferTo] = useState(start.transfer_account_id || "");
   const [busy, setBusy] = useState(false);
@@ -71,6 +79,8 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
     if (isTransfer && transferTo === accountId) { setError("Pick a different account"); return; }
     const partsError = isSplit ? splitError(amountCents, parts) : null;
     if (partsError) { setError(partsError); return; }
+    // Without the key `splits` the store keeps the parts; an empty list removes them.
+    const savedParts = isSplit ? parts : [];
     setBusy(true); setError(null);
     try {
       await onSave({
@@ -82,7 +92,7 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
         envelope_id: isTransfer || isSplit ? null : envelopeId || null,
         transfer_account_id: isTransfer ? transferTo : null,
         kind,
-        ...(isSplit ? { splits: parts } : {}),
+        ...(sameParts(openedParts, savedParts) ? {} : { splits: savedParts }),
       });
     } catch (e) {
       setError(e.message || "Could not save");

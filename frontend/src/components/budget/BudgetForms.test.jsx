@@ -175,9 +175,9 @@ const part = (amount_cents, more) => ({ amount_cents, envelope_id: null, transfe
 const splitRow = (more) => ({ id: "t1", date: "2026-01-05", account_id: "a1", kind: "normal",
   amount_cents: -10000, envelope_id: null, splits: [part(-6000, more), part(-4000)] });
 
-function openForm(initial) {
+function openForm(initial, accounts = ACCOUNTS) {
   const onSave = vi.fn();
-  const view = render(<TransactionForm C={themeFor(false)} font="sans-serif" accounts={ACCOUNTS}
+  const view = render(<TransactionForm C={themeFor(false)} font="sans-serif" accounts={accounts}
     envelopes={ENVELOPES} initial={initial} onSave={onSave} />);
   return { ...view, onSave, user: userEvent.setup() };
 }
@@ -408,5 +408,110 @@ describe("TransactionForm: sign of the parts", () => {
     await save(user);
     expect(saved(onSave).amount_cents).toBe(-amount_cents);
     expect(saved(onSave).splits).toEqual([part(6000), part(second === 0 ? 0 : -second)]);
+  });
+});
+
+/** Parts as the server sends them: -60.00 in `e1` and -40.00, with `id` and `sort_order`. */
+const STORED = [{ ...part(-6000, { envelope_id: "e1" }), id: "s1", sort_order: 0 },
+  { ...part(-4000), id: "s2", sort_order: 1 }];
+const storedRow = { ...splitRow(), splits: STORED };
+const plainRow = { ...splitRow(), envelope_id: "e1", splits: [] };
+const TWO_ACCOUNTS = [...ACCOUNTS, { id: "a3", name: "Savings" }];
+const retype = async (user, input, text) => { await user.clear(input); await user.type(input, text); };
+const toTransfer = async (user) => {
+  await user.click(button("Transfer"));
+  await user.selectOptions(screen.getAllByRole("combobox").find((s) => values(s).includes("") && values(s).includes("a3")), "a3");
+};
+const TRANSFER = { kind: "transfer", transfer_account_id: "a3", envelope_id: null };
+
+describe("TransactionForm: splits in the saved value", () => {
+  // R-199, D-67, A119: no key `splits` while the parts are as they were when the form opened.
+  it.each([
+    ["a new unsplit row", undefined, (user) => user.type(total(), "100"), {}],
+    ["an edited unsplit row", plainRow, () => {}, { envelope_id: "e1" }],
+    ["a new row that is split and then a transfer", undefined, async (user) => {
+      await user.type(total(), "100");
+      await user.click(button("Split"));
+      await user.type(field(1), "60");
+      await toTransfer(user);
+    }, TRANSFER],
+    ["a split row with a new note", storedRow,
+      (user) => user.type(screen.getByPlaceholderText("Optional"), "x"), { note: "x", envelope_id: null }],
+    ["a part envelope set and set back", storedRow, async (user) => {
+      await user.selectOptions(partSelect(2), "e1");
+      await user.selectOptions(partSelect(2), "");
+    }, {}],
+    ["a part amount changed and typed back", storedRow, async (user) => {
+      await retype(user, field(1), "50");
+      await retype(user, field(1), "60");
+    }, {}],
+    ["a direction changed and changed back", storedRow, async (user) => {
+      await user.click(button("Inflow"));
+      await user.click(button("Outflow"));
+    }, { amount_cents: -10000 }],
+  ])("has no splits key for %s", async (_case, row, act, more) => {
+    const { user, onSave } = openForm(row, TWO_ACCOUNTS);
+    await act(user);
+    await save(user);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(saved(onSave)).toMatchObject(more);
+    expect(saved(onSave)).not.toHaveProperty("splits");
+  });
+
+  // R-199, A87: a split row that is saved as a plain row or a transfer removes its parts.
+  it.each([
+    ["a plain row", async (user) => {
+      await user.click(button("Remove part 2"));
+      await user.click(button("Remove part 1"));
+      await user.selectOptions(formEnvelope(), "e1");
+    }, { kind: "normal", envelope_id: "e1", transfer_account_id: null }],
+    ["a transfer", toTransfer, TRANSFER],
+  ])("sends empty splits when a split row is saved as %s", async (_case, act, more) => {
+    const { user, onSave } = openForm(storedRow, TWO_ACCOUNTS);
+    await act(user);
+    await save(user);
+    expect(saved(onSave)).toMatchObject({ ...more, splits: [] });
+  });
+
+  // R-199: changed parts are all sent; the parts that were not edited keep `id` and `sort_order`.
+  it.each([
+    ["a part envelope", (user) => user.selectOptions(partSelect(2), "e1"),
+      [STORED[0], expect.objectContaining(part(-4000, { envelope_id: "e1" }))]],
+    ["two part amounts", async (user) => {
+      await retype(user, field(1), "50");
+      await retype(user, field(2), "50");
+    }, [-5000, -5000].map((cents) => expect.objectContaining({ amount_cents: cents }))],
+    ["one more part", (user) => user.click(button("Add part")), [...STORED, part(0)]],
+    ["a stored part to a new part that looks the same", async (user) => {
+      await user.click(button("Remove part 2"));
+      await user.click(button("Add part"));
+      await user.type(field(2), "40");
+    }, [STORED[0], part(-4000)]],
+    ["the order of the parts", async (user) => {
+      await user.click(button("Remove part 1"));
+      await user.click(button("Add part"));
+      await user.type(field(2), "60");
+      await user.selectOptions(partSelect(2), "e1");
+    }, [STORED[1], part(-6000, { envelope_id: "e1" })]],
+  ])("sends all parts after a change of %s", async (_case, act, splits) => {
+    const { user, onSave } = openForm(storedRow);
+    await act(user);
+    await save(user);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(saved(onSave).splits).toEqual(splits);
+  });
+
+  // R-215: the sign changes while a transfer hides the parts; they follow it.
+  it("signs the parts when the amount is typed while a transfer hides them", async () => {
+    const { user, onSave } = openForm();
+    await user.click(button("Split"));
+    await user.type(field(1), "60");
+    await user.type(field(2), "40");
+    await user.click(button("Transfer"));
+    await user.type(total(), "100");
+    await user.click(button("Spending / income"));
+    expect(fields()).toEqual(["60", "40"]);
+    await save(user);
+    expect(saved(onSave).splits).toEqual([part(-6000), part(-4000)]);
   });
 });
