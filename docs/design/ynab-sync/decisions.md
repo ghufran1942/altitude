@@ -387,3 +387,38 @@ Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (18 lines
 **Rejected:** deleting the links of parts that are gone (A153); a reload after a refused envelope save (A147).
 
 **Dropped:** the test comment in `map_categories.rs` that cites R-046, because it has no effect for the user and its chain is built. A text in `splits` of `POST /api/transactions` was already answered by A123 (422 with the text of axum).
+
+## Addendum 2026-12-27: seventh gap revision
+
+Goal: close the requirement gaps in `.devteam/state/gaps/ynab-sync.md` (10 lines from the chains budget-ui, apply-transactions, sandbox-wait, apply-splits, apply-months and apply-categories) and check that `sync-api` switches on the whole sync. No question for the human was open.
+
+**Check of `sync-api`:** no link in the code is missing. Three proofs were too weak and one order was missing:
+
+- R03: no check failed when `serve` did not start the scheduler, or when it took minutes as seconds (A167).
+- R04: the proof looked for one variable in one of the two compose files (A168).
+- R08: the end-to-end delta had no renamed payee and no changed month amount (A169).
+- `sync-api` could land before `split-form` (A170).
+
+**Tests added:** an archived group is not in the group choice (F24).
+
+**Assumptions**
+
+- A159. The help text of `EnvelopeManager` says that a blank limit uses the amount assigned for the month, or the three-month average when there is none. An assigned amount of 0 counts as assigned (R-142, R-224, D-21).
+- A160. `SyncPanel` shows `Split parts deleted: <n>` between `Split parts updated` and `Split parts skipped`, because a sync can delete parts that the user entered by hand (A118). R-176 then has 12 counters. This changes A82 for this one counter.
+- A161. The line counts all deleted parts and does not say which ones the user entered. The panel shows only the last run, so the next scheduled run replaces the line; the server log keeps the counters of each run.
+- A162. An existing part whose record names another parent moves to that parent and keeps its `sort_order`, also when a part there has the same one. Only the order on screen can be affected (R-078, D-56). No test.
+- A163. `allocations_deleted` counts the rows that the run removes, also by a month delete. A delete record of a linked envelope without an allocation counts in no counter (R-072).
+- A164. A payee renames rows only when the cache held it with another name before the run. A payee without a cache row renames nothing (R-080, D-32).
+- A165. A148 also holds for category groups: a run fails when it brings an envelope of a group that was deleted by direct SQL, but not the group itself. When it brings the group, the group is made again. No API route deletes groups (R-070).
+- A166. No test is added for these points:
+  - A record whose own link names a deleted row while its other id has a live row (S05): with either row the result is one row with the values of the record; only the row id differs.
+  - The update of a linked group or envelope with a sort hint (S08, S26): no run reaches it, because a replace deletes the links first and a delta has no hint.
+  - The key that keeps `SyncPanel` mounted across the first sync (F14): without it the panel only reads its status again.
+  - The arguments of `docker run` and `pg_isready` in `sandbox/run.sh` (T01): a wrong one makes the backend tests fail at once. Only the binding to `127.0.0.1` stays unproved, and the sandbox holds test data only.
+- A167. `scheduler_period` decides if the scheduler starts and with which period; it replaces `should_start_scheduler` of A142. The private `start_scheduler` in `main.rs` starts the loop. When `serve` does not call it, Clippy stops the build with a dead-code error (R-110, D-73).
+- A168. The proof of R04 gives each of the four variables its own value and looks for it in the output of `docker compose config` for both compose files (R-111).
+- A169. The end-to-end delta covers all four apply areas, a payee rename and a deleted split part. Both runs go through `POST /api/sync/ynab` (R-113).
+- A170. `sync-api` goes after `split-form`. Until F23 has landed, a CSV import after a sync can set a wrong starting balance (A110). This costs no time, because `split-form` is already one wave earlier (D-25).
+- A171. Known limit: Cloudflare ends a request after 125 s, and only an Enterprise plan can change that (https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/). When a run takes longer, the panel shows an error toast, but the run goes on and stores its result. The user reloads the page later and opens the panel again. This is unlikely: a YNAB request ends after 60 s (R-027), and a replace with 10 000 transactions must finish in 60 s (R-098). `backend/README.md` names the limit (R-112).
+
+**Rejected:** a list of the deleted parts in the report, because it would need a new report field and YNAB is the source of truth for the rows that it created (Q2, A118).
