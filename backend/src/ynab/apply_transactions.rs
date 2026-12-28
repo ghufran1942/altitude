@@ -5,7 +5,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::ynab::apply::{link_get, link_set};
-use crate::ynab::map_transactions::{PairSide, TransactionChanges, TransactionRecord};
+use crate::ynab::map_transactions::{
+    PairSide, SplitRecord, TransactionChanges, TransactionRecord, TxKind,
+};
 use crate::ynab::model::LinkKind;
 
 /// Transaction and payee counts of one sync run. A stored report without a counter reads it as 0
@@ -20,6 +22,11 @@ pub struct TransactionStats {
     /// Transaction rows removed by a delete, or because the transfer of the row is now on another
     /// row (R-189); a delete without a link or whose row is gone is not counted (R-190).
     pub deleted: u32,
+    /// Split records written, new or updated.
+    pub splits_upserted: u32,
+    /// Split records not written because their parent has no link, no row, or a row of a kind
+    /// other than `normal` (R-193, D-58).
+    pub splits_skipped: u32,
     /// Payee records written, changed or not.
     pub payees_upserted: u32,
     /// Payee rows removed; a delete of an unknown payee is not counted.
@@ -36,7 +43,8 @@ struct LinkedIds {
 /// Writes the payee records to the `ynab_payees` cache and removes the deleted ones (R-080, D-3,
 /// D-32), then applies the transaction deletes (R-077), then inserts or updates each transaction
 /// record through its link (R-074, D-19). The deletes come first, so that a delete of one side of
-/// a pair does not remove the row of the live side (R-188, D-54).
+/// a pair does not remove the row of the live side (R-188, D-54). The split records come last,
+/// because their parents can be new in the same run (R-078).
 pub async fn apply(
     conn: &mut PgConnection,
     user: Uuid,
@@ -82,6 +90,15 @@ pub async fn apply(
                 stats.upserted += 1;
             }
             None => stats.skipped += 1,
+        }
+    }
+    for split in &changes.splits {
+        match split_parent(&mut *conn, user, split).await? {
+            Some(parent) => {
+                upsert_split(&mut *conn, user, split, parent).await?;
+                stats.splits_upserted += 1;
+            }
+            None => stats.splits_skipped += 1,
         }
     }
     Ok(stats)
@@ -314,5 +331,94 @@ async fn insert(
     .bind(record.kind.as_str())
     .bind(record.cleared)
     .fetch_one(&mut *conn)
+    .await
+}
+
+/// The row linked to the parent of a part; `None` when the parent has no link, no row, or a row
+/// of a kind other than `normal` (R-193, D-58).
+async fn split_parent(
+    conn: &mut PgConnection,
+    user: Uuid,
+    split: &SplitRecord,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let linked = link_get(
+        &mut *conn,
+        user,
+        LinkKind::Transaction,
+        &split.parent_ynab_id,
+    )
+    .await?;
+    sqlx::query_scalar("select id from transactions where user_id = $1 and id = $2 and kind = $3")
+        .bind(user)
+        .bind(linked)
+        .bind(TxKind::Normal.as_str())
+        .fetch_optional(&mut *conn)
+        .await
+}
+
+/// Updates the part linked to the record, or inserts one when no link names a part that exists
+/// (R-078, D-19), and links it. A category or transfer account without a link gives no id
+/// (D-33).
+async fn upsert_split(
+    conn: &mut PgConnection,
+    user: Uuid,
+    split: &SplitRecord,
+    parent: Uuid,
+) -> Result<(), sqlx::Error> {
+    let envelope = match &split.category_ynab_id {
+        Some(ynab_id) => link_get(&mut *conn, user, LinkKind::Category, ynab_id).await?,
+        None => None,
+    };
+    let transfer_account = match &split.transfer_account_ynab_id {
+        Some(ynab_id) => link_get(&mut *conn, user, LinkKind::Account, ynab_id).await?,
+        None => None,
+    };
+    let linked = link_get(&mut *conn, user, LinkKind::Subtransaction, &split.ynab_id).await?;
+    // An existing part keeps its `sort_order` (D-56).
+    let updated: Option<Uuid> = sqlx::query_scalar(
+        "update transaction_splits set transaction_id = $3, amount_cents = $4, \
+         envelope_id = $5, transfer_account_id = $6, payee = $7, note = $8 \
+         where user_id = $1 and id = $2 returning id",
+    )
+    .bind(user)
+    .bind(linked)
+    .bind(parent)
+    .bind(split.amount_cents)
+    .bind(envelope)
+    .bind(transfer_account)
+    .bind(&split.payee)
+    .bind(&split.note)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let id = match updated {
+        Some(id) => id,
+        // A new part goes after the parts that its parent has (D-56).
+        None => {
+            sqlx::query_scalar(
+                "insert into transaction_splits (user_id, transaction_id, amount_cents, \
+                 envelope_id, transfer_account_id, payee, note, sort_order) \
+                 values ($1, $2, $3, $4, $5, $6, $7, \
+                 (select coalesce(max(sort_order), -1) + 1 from transaction_splits \
+                 where user_id = $1 and transaction_id = $2)) returning id",
+            )
+            .bind(user)
+            .bind(parent)
+            .bind(split.amount_cents)
+            .bind(envelope)
+            .bind(transfer_account)
+            .bind(&split.payee)
+            .bind(&split.note)
+            .fetch_one(&mut *conn)
+            .await?
+        }
+    };
+    link_set(
+        &mut *conn,
+        user,
+        LinkKind::Subtransaction,
+        &split.ynab_id,
+        id,
+        split.payee_ynab_id.as_deref(),
+    )
     .await
 }
