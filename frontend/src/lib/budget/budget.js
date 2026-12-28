@@ -51,11 +51,16 @@ export const isSpending = (t) => t.kind === "normal" && !isIncome(t);
  * receiving account only sees it through transfer_account_id — paying a credit
  * card off checking has to reduce the card's debt, not just the checking
  * balance. Summing account_id alone silently drops that half.
+ *
+ * A split row does the same with each part that is a transfer to the account,
+ * also when that account is the row's own.
  */
 export function balanceDelta(accountId, t) {
-  if (t.account_id === accountId) return t.amount_cents;
-  if (t.kind === "transfer" && t.transfer_account_id === accountId) return -t.amount_cents;
-  return 0;
+  const partsHere = (t.splits ?? []).filter((part) => part.transfer_account_id === accountId);
+  const fromParts = sumCents(partsHere.map((part) => -part.amount_cents));
+  if (t.account_id === accountId) return t.amount_cents + fromParts;
+  if (t.kind === "transfer" && t.transfer_account_id === accountId) return fromParts - t.amount_cents;
+  return fromParts;
 }
 
 /** Account balance is simply every row touching it, starting rows included. */
