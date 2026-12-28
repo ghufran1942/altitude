@@ -1,5 +1,5 @@
-//! `load_known` and `replace_all` against a new database per test (R-066, R-065 before
-//! migrations 0003 and 0004). Needs the sandbox database: `sandbox/run.sh`.
+//! `load_known` and `replace_all` against a new database per test (R-066, R-065).
+//! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
 
@@ -266,5 +266,147 @@ async fn replace_all_deletes_the_users_rows_and_keeps_other_users_rows() {
         .await
         .unwrap();
     assert_eq!(users, 2);
+    guard.drop_db(pool).await;
+}
+
+async fn new_group(pool: &PgPool, user: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar("insert into category_groups (user_id, name) values ($1, $2) returning id")
+        .bind(user)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The user's `app_state` and `sessions` rows, every column.
+async fn login_rows(pool: &PgPool, user: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "select to_jsonb(s)::text from app_state s where user_id = $1 \
+         union all select to_jsonb(s)::text from sessions s where user_id = $1",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A paycheck row in which every column that has a default holds another value, `splits` not empty.
+async fn new_paycheck(pool: &PgPool, user: Uuid) {
+    sqlx::query(
+        "insert into paychecks (user_id, payee, start_date, pay_days, splits) \
+         values ($1, 'Acme', '2026-02-01', '[{\"day\": 15, \"amount_cents\": 240000}]', \
+         jsonb_build_array(jsonb_build_object('account_id', gen_random_uuid(), 'percent', 60)))",
+    )
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The user's paycheck row: every column but `splits`, then `splits`.
+async fn paycheck(pool: &PgPool, user: Uuid) -> (String, String) {
+    sqlx::query_as(
+        "select (to_jsonb(p) - 'splits')::text, splits::text from paychecks p where user_id = $1",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// R-065, D-6: category groups (with and without envelopes) and split parts of user A go, and
+// A's paycheck `splits` becomes `[]` with the other columns unchanged. The groups, grouped
+// envelope, split part and paycheck row of user B stay, as do A's app_state and sessions.
+#[tokio::test]
+async fn replace_all_deletes_the_users_category_groups_and_split_parts() {
+    let (pool, guard) = common::new_database(&common::admin_url()).await;
+    altitude_backend::migrate(&pool).await.unwrap();
+    let a = new_user(&pool, "a@example.com").await;
+    let b = new_user(&pool, "b@example.com").await;
+    let mut kept = Vec::new();
+    for user in [a, b] {
+        let account = new_account(&pool, user, "Bank", "checking").await;
+        let group = new_group(&pool, user, "Bills").await;
+        new_group(&pool, user, "").await;
+        let envelope = new_envelope(&pool, user, "normal", None).await;
+        sqlx::query("update envelopes set group_id = $1 where id = $2")
+            .bind(group)
+            .bind(envelope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "with t as (insert into transactions (user_id, account_id, date, amount_cents) \
+             values ($1, $2, '2026-03-01', -500) returning id) \
+             insert into transaction_splits (user_id, transaction_id, amount_cents, envelope_id) \
+             select $1, id, -500, $3 from t",
+        )
+        .bind(user)
+        .bind(account)
+        .bind(envelope)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for sql in [
+            "insert into app_state (user_id, data) values ($1, '{\"k\": 1}')",
+            "insert into sessions (user_id, refresh_token_hash, expires_at) \
+             values ($1, uuid_send($1), '2027-01-01T00:00:00Z')",
+        ] {
+            sqlx::query(sql).bind(user).execute(&pool).await.unwrap();
+        }
+        new_paycheck(&pool, user).await;
+        kept.push(group);
+    }
+    let (columns_of_a, splits_of_a) = paycheck(&pool, a).await;
+    assert_ne!(splits_of_a, "[]");
+    let paycheck_of_b = paycheck(&pool, b).await;
+    let before = login_rows(&pool, a).await;
+    assert_eq!(before.len(), 2);
+
+    let mut conn = pool.acquire().await.unwrap();
+    replace_all(&mut conn, a).await.unwrap();
+    drop(conn);
+
+    for (table, of_b) in [
+        ("category_groups", 2),
+        ("transaction_splits", 1),
+        ("envelopes", 1),
+        ("transactions", 1),
+        ("accounts", 1),
+    ] {
+        assert_eq!(count(&pool, table, a).await, 0, "{table} of A");
+        assert_eq!(count(&pool, table, b).await, of_b, "{table} of B");
+    }
+    let b_group: Option<Uuid> =
+        sqlx::query_scalar("select group_id from envelopes where user_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(b_group, Some(kept[1]));
+    assert_eq!(login_rows(&pool, a).await, before);
+    assert_eq!(paycheck(&pool, a).await, (columns_of_a, "[]".to_string()));
+    assert_eq!(paycheck(&pool, b).await, paycheck_of_b);
+    guard.drop_db(pool).await;
+}
+
+// R-065: a user without a paycheck row is replaced without error and gets no paycheck row.
+#[tokio::test]
+async fn replace_all_for_a_user_without_a_paycheck_creates_none() {
+    let (pool, guard) = common::new_database(&common::admin_url()).await;
+    altitude_backend::migrate(&pool).await.unwrap();
+    let a = new_user(&pool, "a@example.com").await;
+    let b = new_user(&pool, "b@example.com").await;
+    new_account(&pool, a, "Bank", "checking").await;
+    new_paycheck(&pool, b).await;
+    let paycheck_of_b = paycheck(&pool, b).await;
+
+    let mut conn = pool.acquire().await.unwrap();
+    replace_all(&mut conn, a).await.unwrap();
+    drop(conn);
+
+    assert_eq!(count(&pool, "accounts", a).await, 0);
+    assert_eq!(count(&pool, "paychecks", a).await, 0);
+    assert_eq!(paycheck(&pool, b).await, paycheck_of_b);
     guard.drop_db(pool).await;
 }
