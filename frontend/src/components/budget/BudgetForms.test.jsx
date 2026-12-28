@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as store from "../../lib/budget/budgetStore.js";
 import { themeFor } from "../../theme/tokens.js";
+import { TransactionForm } from "./BudgetForms.jsx";
 import { BudgetView } from "./BudgetView.jsx";
 
 vi.mock("../../lib/budget/budgetStore.js", () => ({
@@ -137,5 +139,164 @@ describe("EnvelopeManager: new group", () => {
 
     await waitFor(() => expect(onToast).toHaveBeenCalledWith("create category group: boom"));
     expect(within(groupSelect()).queryByRole("option", { name: "Bills" })).not.toBeInTheDocument();
+  });
+});
+
+const ACCOUNTS = [{ id: "a1", name: "Checking" }, { id: "a2", name: "Old savings", archived: true }];
+const ENVELOPES = [envelope("e1", "Groceries"), envelope("e2", "Old", { archived: true }),
+  envelope("e3", "Card", { kind: "payment" })];
+const part = (amount_cents, more) => ({ amount_cents, envelope_id: null, transfer_account_id: null, ...more });
+/** A stored row of -100.00 with parts of -60.00 and -40.00. */
+const splitRow = (more) => ({ id: "t1", date: "2026-01-05", account_id: "a1", kind: "normal",
+  amount_cents: -10000, envelope_id: null, splits: [part(-6000, more), part(-4000)] });
+
+function openForm(initial) {
+  const onSave = vi.fn();
+  const view = render(<TransactionForm C={themeFor(false)} font="sans-serif" accounts={ACCOUNTS}
+    envelopes={ENVELOPES} initial={initial} onSave={onSave} />);
+  return { ...view, onSave, user: userEvent.setup() };
+}
+
+const button = (name) => screen.queryByRole("button", { name });
+const field = (n) => screen.queryByRole("textbox", { name: `Part ${n} amount` });
+const partSelect = (n) => screen.getByRole("combobox", { name: `Part ${n} envelope` });
+const values = (select) => [...select.options].map((o) => o.value);
+/* The amount and envelope fields of the form itself, not those of a part. */
+const total = () => screen.getAllByPlaceholderText("0.00")
+  .find((i) => !/^Part /.test(i.getAttribute("aria-label") ?? ""));
+const formEnvelope = () => screen.queryAllByRole("combobox")
+  .filter((s) => !/^Part /.test(s.getAttribute("aria-label") ?? ""))
+  .find((s) => values(s).includes("e1"));
+const save = (user) => user.click(button(/^(Add transaction|Save changes)$/));
+
+describe("TransactionForm: split", () => {
+  // R-214: `Split` starts two empty parts in place of the envelope choice; the choice returns
+  // with its earlier value only when the last part is removed.
+  it("swaps the envelope choice for two empty parts until the last part is removed", async () => {
+    const { user, onSave } = openForm();
+    await user.selectOptions(formEnvelope(), "e1");
+    await user.click(button("Split"));
+
+    expect([field(1).value, field(2).value, field(3)]).toEqual(["", "", null]);
+    expect([partSelect(1).value, partSelect(2).value]).toEqual(["", ""]);
+    expect(formEnvelope()).toBeUndefined();
+    expect(button("Split")).not.toBeInTheDocument();
+
+    await user.click(button("Remove part 2"));
+    expect(formEnvelope()).toBeUndefined();
+    expect(button("Split")).not.toBeInTheDocument();
+
+    await user.click(button("Remove part 1"));
+    expect(formEnvelope()).toHaveValue("e1");
+    expect(button("Split")).toBeInTheDocument();
+    expect(button("Add part")).not.toBeInTheDocument();
+
+    await user.type(total(), "100");
+    await save(user);
+    expect(onSave.mock.calls[0][0]).toMatchObject({ envelope_id: "e1" });
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty("splits");
+  });
+
+  // R-214: a transfer hides the editor; the parts come back unchanged.
+  it("hides the editor for a transfer and shows the same parts afterwards", async () => {
+    const { user } = openForm();
+    await user.type(total(), "100");
+    await user.click(button("Split"));
+    await user.type(field(1), "60");
+    await user.selectOptions(partSelect(1), "e1");
+
+    await user.click(button("Transfer"));
+    expect(button("Split")).not.toBeInTheDocument();
+    expect(button("Add part")).not.toBeInTheDocument();
+    expect(field(1)).not.toBeInTheDocument();
+
+    await user.click(button("Spending / income"));
+    expect([field(1).value, field(2).value]).toEqual(["60", ""]);
+    expect(partSelect(1)).toHaveValue("e1");
+    expect(button("Split")).not.toBeInTheDocument();
+  });
+
+  // R-214: the button is for kind `normal` only.
+  it("offers the split for a normal row and not for a starting balance", () => {
+    const row = { id: "t1", account_id: "a1", amount_cents: 10000 };
+    const normal = openForm({ ...row, kind: "normal" });
+    expect(button("Split")).toBeInTheDocument();
+    normal.unmount();
+
+    openForm({ ...row, kind: "starting" });
+    expect(button("Split")).not.toBeInTheDocument();
+    expect(button("Add part")).not.toBeInTheDocument();
+  });
+
+  // R-214, R-143: a stored split opens in the editor, which also gets the archived envelope of a
+  // part and the archived account of a transfer part.
+  it("opens a stored split in the editor", () => {
+    openForm(splitRow({ envelope_id: "e2", transfer_account_id: "a2" }));
+    expect([field(1).value, field(2).value, field(3)]).toEqual(["60.00", "40.00", null]);
+    expect(partSelect(1)).toHaveValue("e2");
+    expect(values(partSelect(2))).toEqual(["", "e1"]);
+    expect(screen.getByText("Transfer: Old savings")).toBeInTheDocument();
+    expect(formEnvelope()).toBeUndefined();
+    expect(button("Split")).not.toBeInTheDocument();
+  });
+
+  // R-143: the save carries the parts, with the sign of the transaction, and no envelope.
+  it.each([["Outflow", -1, "Unassigned"], ["Inflow", 1, "Income (no envelope)"]])(
+    "saves the parts of an %s with envelope_id null", async (direction, sign, none) => {
+      const { user, onSave, container } = openForm();
+      await user.click(button(direction));
+      await user.type(total(), "100.00");
+      await user.selectOptions(formEnvelope(), "e1");
+      await user.click(button("Split"));
+      expect(container).toHaveTextContent("Remaining: $100.00");
+      expect(partSelect(1).options[0]).toHaveTextContent(none);
+      await user.type(field(1), "60.00");
+      await user.selectOptions(partSelect(1), "e1");
+      await user.type(field(2), "40.00");
+      await save(user);
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave.mock.calls[0][0]).toMatchObject({ amount_cents: sign * 10000, envelope_id: null });
+      expect(onSave.mock.calls[0][0].splits).toEqual([
+        expect.objectContaining(part(sign * 6000, { envelope_id: "e1" })),
+        expect.objectContaining(part(sign * 4000)),
+      ]);
+    });
+
+  // R-143: the splitError text blocks the save.
+  it.each([
+    ["parts that do not add up", ["60.00", "30.00"], "split amounts must add up to amount_cents"],
+    ["one part", ["100.00"], "a split needs 2 to 100 parts"],
+  ])("refuses to save %s", async (_case, amounts, text) => {
+    const { user, onSave } = openForm();
+    await user.type(total(), "100.00");
+    await user.click(button("Split"));
+    if (amounts.length === 1) await user.click(button("Remove part 2"));
+    for (const [i, value] of amounts.entries()) await user.type(field(i + 1), value);
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+    await save(user);
+
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  // R-216: a new total leaves the parts and changes what remains.
+  it("keeps the parts when the amount changes and saves once they add up again", async () => {
+    const { user, onSave, container } = openForm(splitRow());
+    await user.clear(total());
+    await user.type(total(), "120.00");
+    expect([field(1).value, field(2).value]).toEqual(["60.00", "40.00"]);
+    expect(container).toHaveTextContent("Remaining: $20.00");
+    await save(user);
+    expect(screen.getByText("split amounts must add up to amount_cents")).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+
+    await user.clear(field(2));
+    await user.type(field(2), "60.00");
+    expect(container).toHaveTextContent("Remaining: $0.00");
+    await save(user);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][0]).toMatchObject({ amount_cents: -12000, envelope_id: null });
+    expect(onSave.mock.calls[0][0].splits.map((p) => p.amount_cents)).toEqual([-6000, -6000]);
   });
 });

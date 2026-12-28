@@ -1,18 +1,13 @@
 import React, { useState } from "react";
 import { todayKey } from "../../lib/dates.js";
 import { parseMoney, centsToInput, money } from "../../lib/budget/money.js";
+import { splitError } from "../../lib/budget/splits.js";
+import { fieldStyle, smallBtn } from "./formStyles.js";
+import SplitEditor, { EMPTY_PART } from "./SplitEditor.jsx";
 
 /* ---------------- shared field styles ---------------- */
 
-export const fieldStyle = (C, font) => ({
-  padding: "8px 10px", borderRadius: 8, border: `1px solid ${C.border}`,
-  background: C.bg, color: C.ink, fontFamily: font, fontSize: 13, width: "100%",
-});
-export const smallBtn = (C, font) => ({
-  fontFamily: font, fontSize: 12, fontWeight: 600, cursor: "pointer",
-  padding: "5px 10px", borderRadius: 7, border: `1px solid ${C.border}`,
-  background: C.surface, color: C.muted,
-});
+export { fieldStyle, smallBtn };
 const label = (C) => ({ fontSize: 12, color: C.muted, marginBottom: 4, display: "block" });
 
 /* ---------------- transaction form ---------------- */
@@ -36,6 +31,8 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const [note, setNote] = useState(start.note || "");
   const [accountId, setAccountId] = useState(start.account_id || live[0]?.id || "");
   const [envelopeId, setEnvelopeId] = useState(start.envelope_id || "");
+  // The parts of a split; empty when the transaction is not split.
+  const [parts, setParts] = useState(start.splits || []);
   const [kind, setKind] = useState(start.kind || "normal");
   const [transferTo, setTransferTo] = useState(start.transfer_account_id || "");
   const [busy, setBusy] = useState(false);
@@ -44,24 +41,29 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
   const f = fieldStyle(C, font);
   const btn = smallBtn(C, font);
   const isTransfer = kind === "transfer";
+  const isSplit = !isTransfer && parts.length > 0;
+  const typedCents = Math.abs(parseMoney(amount) ?? 0);
+  const amountCents = direction === "out" ? -typedCents : typedCents;
 
   const submit = async () => {
-    const cents = parseMoney(amount);
-    if (cents == null || cents === 0) { setError("Enter an amount"); return; }
+    if (amountCents === 0) { setError("Enter an amount"); return; }
     if (!accountId) { setError("Pick an account"); return; }
     if (isTransfer && !transferTo) { setError("Pick a destination account"); return; }
     if (isTransfer && transferTo === accountId) { setError("Pick a different account"); return; }
+    const partsError = isSplit ? splitError(amountCents, parts) : null;
+    if (partsError) { setError(partsError); return; }
     setBusy(true); setError(null);
     try {
       await onSave({
         date,
-        amount_cents: direction === "out" ? -Math.abs(cents) : Math.abs(cents),
+        amount_cents: amountCents,
         payee: payee.trim() || null,
         note: note.trim() || null,
         account_id: accountId,
-        envelope_id: isTransfer ? null : envelopeId || null,
+        envelope_id: isTransfer || isSplit ? null : envelopeId || null,
         transfer_account_id: isTransfer ? transferTo : null,
         kind,
+        ...(isSplit ? { splits: parts } : {}),
       });
     } catch (e) {
       setError(e.message || "Could not save");
@@ -113,7 +115,7 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
         </select>
       </div>
 
-      {isTransfer ? (
+      {isTransfer && (
         <div style={{ marginBottom: 12 }}>
           <span style={label(C)}>To account</span>
           <select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} style={f}>
@@ -126,13 +128,28 @@ export function TransactionForm({ C, font, accounts, envelopes, initial, onSave,
             Transfers move your own money — they don't count as income or spending.
           </div>
         </div>
-      ) : (
+      )}
+      {!isTransfer && !isSplit && (
         <div style={{ marginBottom: 12 }}>
           <span style={label(C)}>Envelope</span>
-          <select value={envelopeId} onChange={(e) => setEnvelopeId(e.target.value)} style={f}>
-            <option value="">{direction === "in" ? "Income (no envelope)" : "Unassigned"}</option>
-            {envs.map((e) => <option key={e.id} value={e.id}>{e.icon} {e.name}</option>)}
-          </select>
+          <div style={{ display: "flex", gap: 6 }}>
+            <select value={envelopeId} onChange={(e) => setEnvelopeId(e.target.value)}
+              style={{ ...f, flex: 1, minWidth: 0 }}>
+              <option value="">{direction === "in" ? "Income (no envelope)" : "Unassigned"}</option>
+              {envs.map((e) => <option key={e.id} value={e.id}>{e.icon} {e.name}</option>)}
+            </select>
+            {kind === "normal" && (
+              <button onClick={() => setParts([EMPTY_PART, EMPTY_PART])} style={btn}>Split</button>
+            )}
+          </div>
+        </div>
+      )}
+      {parts.length > 0 && (
+        // Hidden, not removed, for a transfer: the editor holds the text that the user typed.
+        <div style={{ display: isTransfer ? "none" : "block" }}>
+          <span style={label(C)}>Split</span>
+          <SplitEditor C={C} font={font} amountCents={amountCents} envelopes={envelopes}
+            accounts={accounts} value={parts} onChange={setParts} />
         </div>
       )}
 

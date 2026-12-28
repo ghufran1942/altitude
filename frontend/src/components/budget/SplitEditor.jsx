@@ -1,6 +1,9 @@
 import React, { useState } from "react";
 import { centsToInput, money, parseMoney, sumCents } from "../../lib/budget/money.js";
-import { fieldStyle, smallBtn } from "./BudgetForms.jsx";
+import { fieldStyle, smallBtn } from "./formStyles.js";
+
+/** A part that the user has not filled in yet. */
+export const EMPTY_PART = { amount_cents: 0, envelope_id: null, transfer_account_id: null };
 
 /* Amounts are typed without a sign and take the sign of the whole transaction
    (`sign`, 1 or -1). A leading minus means the opposite sign. */
@@ -39,8 +42,7 @@ export default function SplitEditor({ C, font, amountCents, envelopes, accounts,
     setTyped(value.map((_, j) => (j === i ? text : typed[j])));
     update(i, { amount_cents: textToCents(text, sign) });
   };
-  const add = () =>
-    onChange([...value, { amount_cents: 0, envelope_id: null, transfer_account_id: null }]);
+  const add = () => onChange([...value, EMPTY_PART]);
   const remove = (i) => {
     setTyped(value.map((_, j) => typed[j]).filter((_, j) => j !== i));
     onChange(value.filter((_, j) => j !== i));
