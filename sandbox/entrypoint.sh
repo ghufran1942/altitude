@@ -17,4 +17,5 @@ SQL
   pg_ctl -D "$PGDATA" -m fast -w stop >/dev/null
 fi
 
-exec postgres -D "$PGDATA" -c listen_addresses='*'
+# Checks of several worktrees share the server, so it allows more than the 100 of PostgreSQL (D-71).
+exec postgres -D "$PGDATA" -c listen_addresses='*' -c max_connections=300

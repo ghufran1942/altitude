@@ -322,3 +322,56 @@ async fn retry_lost_does_not_try_another_protocol_error_again() {
         }
     }
 }
+
+// ----- the 4 connections of the pool (R-218, D-71) -----
+
+/// Holds 4 connections at once, each answering `select 1` in its own session.
+/// The pool then has no fifth one to give.
+async fn holds_4_connections(pool: &PgPool) {
+    let mut held = Vec::new();
+    let mut sessions = std::collections::HashSet::new();
+    for n in 1..=4 {
+        let mut conn = pool.acquire().await.unwrap_or_else(|e| panic!("{n}: {e}"));
+        let (one, pid): (i32, i32) = sqlx::query_as("select 1, pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(one, 1);
+        sessions.insert(pid);
+        held.push(conn);
+    }
+    assert_eq!(sessions.len(), 4);
+    assert!(pool.try_acquire().is_none(), "a fifth connection");
+}
+
+// R-218, D-71: a loss at the second, third or fourth connection of the pool, after
+// 1 answered connection for `create database` and those of the pool before it.
+// The third connection of the proxy is the second of the pool. 5 losses are the
+// most that the retry of R-208 gets over.
+#[tokio::test]
+async fn new_database_tries_each_lost_pool_connection_again() {
+    for (lost, answered_before) in [(1, 2), (1, 3), (1, 4), (5, 2)] {
+        let proxy = Proxy::start(lost, answered_before).await;
+        let (pool, guard) = new_database(&proxy.url).await;
+        // Read before `drop_db`, whose connect the proxy would close otherwise.
+        assert_eq!(proxy.forced(), lost, "after {answered_before} answered");
+        assert_eq!(pool.size(), 4);
+        guard.drop_db(pool).await;
+    }
+}
+
+// R-218, D-71: all 4 are open when `new_database` returns, so `migrate` and 4
+// users at once need no new connection, and the pool opens none.
+#[tokio::test]
+async fn new_database_returns_a_pool_that_opens_no_new_connection() {
+    let proxy = Proxy::start(0, 0).await;
+    let (pool, guard) = new_database(&proxy.url).await;
+    proxy.close_next(usize::MAX);
+    assert_eq!(pool.size(), 4);
+    assert_eq!(pool.options().get_max_connections(), 4);
+    assert!(altitude_backend::migrate(&pool).await.expect("migrate"));
+    holds_4_connections(&pool).await;
+    assert_eq!(proxy.forced(), 0);
+    proxy.close_next(0);
+    guard.drop_db(pool).await;
+}

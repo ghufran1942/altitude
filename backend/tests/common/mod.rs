@@ -29,6 +29,8 @@ pub fn superuser_url() -> String {
 /// Calls of `connect` in `retry_lost`: the first one and 5 more (D-69).
 const CONNECT_TRIES: u32 = 6;
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// Connections of a test pool (D-71).
+const POOL_SIZE: u32 = 4;
 
 /// True when the server or the port forwarding closed the connection (D-69).
 /// sqlx 0.8.6 reads a closed connection as the answer 0x00 to its SSLRequest
@@ -75,6 +77,21 @@ where
     }
 }
 
+/// A pool of 4 connections that are all open (D-71). A full pool waits for a free
+/// connection and opens no new one, which would have no retry.
+pub async fn full_pool(options: PgConnectOptions) -> PgPool {
+    let pool = PgPoolOptions::new()
+        .max_connections(POOL_SIZE)
+        .connect_lazy_with(options);
+    // Held together, so that each `acquire` opens another connection.
+    let mut held = Vec::new();
+    for _ in 0..POOL_SIZE {
+        held.push(retry_lost("pool", || pool.acquire()).await.unwrap());
+    }
+    drop(held);
+    pool
+}
+
 /// A new empty database. Returns its pool and a guard that drops it.
 pub async fn new_database(url: &str) -> (PgPool, DbGuard) {
     let admin = PgConnectOptions::from_str(url).expect("database url");
@@ -86,13 +103,7 @@ pub async fn new_database(url: &str) -> (PgPool, DbGuard) {
         .execute(&mut conn)
         .await
         .unwrap();
-    let pool = retry_lost("pool", || {
-        PgPoolOptions::new()
-            .max_connections(10)
-            .connect_with(admin.clone().database(&name))
-    })
-    .await
-    .unwrap();
+    let pool = full_pool(admin.clone().database(&name)).await;
     (pool, DbGuard { admin, name })
 }
 

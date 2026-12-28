@@ -5,7 +5,7 @@ mod fake_ynab;
 
 use altitude_backend::config::{Secret, YnabConfig};
 use altitude_backend::Config;
-use common::{spawn_with, token, TestApp};
+use common::{retry_lost, spawn_with, token, TestApp};
 use fake_ynab::FakeYnab;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
@@ -257,7 +257,8 @@ async fn standby_is_503() {
          do $$ begin execute format('alter database %I set search_path = fake, public, pg_catalog',
            current_database()); end $$;";
     sql(&app, setting).await;
-    let mut admin = app.pool.connect_options().connect().await.unwrap();
+    let options = app.pool.connect_options();
+    let mut admin = retry_lost("connect", || options.connect()).await.unwrap();
     let end_old = "select pg_terminate_backend(pid, 5000) from pg_stat_activity
          where datname = current_database() and usename = current_user
            and pid <> pg_backend_pid();";

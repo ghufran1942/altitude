@@ -288,11 +288,15 @@ export async function deleteAccountTransactions(userId, accountId) {
   return before - db.transactions.length;
 }
 
-/** Rows moving one account on or before `date`, transfers counted from both ends. */
+/**
+ * Rows moving one account on or before `date`, transfers counted from both ends.
+ * A split row with a part that is a transfer to the account is one of them.
+ */
 export async function accountRowsThrough(userId, accountId, date) {
   return read().transactions.filter((t) => t.date <= date &&
     (t.account_id === accountId ||
-      (t.kind === "transfer" && t.transfer_account_id === accountId)));
+      (t.kind === "transfer" && t.transfer_account_id === accountId) ||
+      t.splits.some((part) => part.transfer_account_id === accountId)));
 }
 
 export async function existingHashes(userId, hashes) {
