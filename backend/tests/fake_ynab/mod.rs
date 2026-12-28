@@ -1,6 +1,7 @@
-//! A local fake of the YNAB API for client tests (ST-36). It answers every
-//! request with one fixed status and body, and records each request. A 3xx
-//! answer has a `Location` header that points back to the fake.
+//! A local fake of the YNAB API for client tests (ST-36, D-34). It records each request. A fake
+//! from `start` answers every request with one fixed status and body. A fake from `start_answers`
+//! answers the listed paths, and 404 with an empty body to every other request. A 3xx answer has
+//! a `Location` header that points back to the fake.
 #![allow(dead_code)]
 
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,9 @@ impl Recorded {
 
 #[derive(Clone)]
 struct Shared {
+    /// `(path and query, status, body)`.
+    answers: Vec<(String, u16, String)>,
+    /// The answer to a request that `answers` does not list.
     status: u16,
     body: String,
     log: Arc<Mutex<Vec<Recorded>>>,
@@ -49,8 +53,19 @@ pub struct FakeYnab {
 impl FakeYnab {
     /// Starts a server on a free local port that answers `status` and `body`.
     pub async fn start(status: u16, body: &str) -> Self {
+        Self::serve(Vec::new(), status, body).await
+    }
+
+    /// Starts a server that answers each listed `(path and query, status, body)`, for example
+    /// `/plans/p1?last_knowledge_of_server=42`, and 404 with an empty body to any other request.
+    pub async fn start_answers(answers: Vec<(String, u16, String)>) -> Self {
+        Self::serve(answers, 404, "").await
+    }
+
+    async fn serve(answers: Vec<(String, u16, String)>, status: u16, body: &str) -> Self {
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = Shared {
+            answers,
             status,
             body: body.to_string(),
             log: log.clone(),
@@ -87,10 +102,13 @@ async fn answer(State(shared): State<Shared>, req: Request) -> Response {
             .collect(),
     };
     shared.log.lock().unwrap().push(recorded);
+    let target = req.uri().path_and_query().map_or("", |t| t.as_str());
+    let listed = shared.answers.into_iter().find(|a| a.0 == target);
+    let (status, body) = listed.map_or((shared.status, shared.body), |a| (a.1, a.2));
     let mut response = (
-        StatusCode::from_u16(shared.status).unwrap(),
+        StatusCode::from_u16(status).unwrap(),
         [("content-type", "application/json")],
-        shared.body.clone(),
+        body,
     )
         .into_response();
     if response.status().is_redirection() {

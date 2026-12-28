@@ -1,6 +1,11 @@
 //! One sync run: its errors, its report and the stored status.
 
-use chrono::{DateTime, Utc};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+
+use chrono::{DateTime, SubsecRound, Utc};
+use futures_util::FutureExt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -10,14 +15,14 @@ use crate::config::YnabConfig;
 use crate::ynab::apply::{self, ApplyStats};
 use crate::ynab::client::{YnabClient, YnabError};
 use crate::ynab::map::map_plan;
-use crate::ynab::model::{MapError, SyncMode};
+use crate::ynab::map_accounts::AccountRecord;
+use crate::ynab::model::{LinkKind, MapError, SyncMode};
+use crate::ynab::wire::{Account, PlanSummary};
 
 /// A failed sync run. The texts of `Busy`, `PlanChanged`, `Standby` and
 /// `FirstSyncRequired` are the R-104 and R-107 response texts.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
-    #[error("not configured")]
-    NotConfigured,
     #[error("first sync replaces all budget data: send {{\"replace\": true}}")]
     FirstSyncRequired,
     #[error("a sync is already running")]
@@ -35,6 +40,9 @@ pub enum SyncError {
     Plan(String),
     #[error("database error: {0}")]
     Db(sqlx::Error),
+    /// The run panicked. Holds no panic text, because that can hold any value (R-162, ST-03).
+    #[error("internal error")]
+    Internal,
 }
 
 /// The result of one sync run (architecture `SyncReport`, R-091).
@@ -89,29 +97,24 @@ const SYNC_LOCK_CLASS: i32 = 84211;
 
 /// Runs one sync of `user` in one database transaction: fetch the plan export, apply it and
 /// store plan, knowledge and the ok outcome (R-082, R-092, R-148). Replace mode first removes
-/// the user's budget data. Delta mode sends the stored knowledge (R-083, R-149) and is refused
-/// with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the stored
-/// plan (R-089). A run that fails in the fetch, the mapping or the database work rolls back in
-/// full and then stores the error outcome (R-085, R-092, D-9); a refused run stores nothing.
-/// A run on a standby returns `Standby` (R-087) and a run while another run of the same user
-/// holds its lock returns `Busy` (R-086), both before any request.
+/// the user's budget data; when no plan is configured or stored it first selects one with
+/// `GET /plans` (R-088, R-093). Delta mode sends the stored knowledge (R-083, R-149) and is
+/// refused with no request before a first sync (R-084) or when `YNAB_PLAN_ID` differs from the
+/// stored plan (R-089). A run that fails in the plan selection, the fetch, the mapping or the
+/// database work, or that panics (R-162), rolls back in full and stores the error outcome (R-085,
+/// R-092, D-9); a refused run stores nothing. A run on a standby returns `Standby` (R-087) and a
+/// run while another run of the same user holds its lock returns `Busy` (R-086), both before any
+/// request.
 pub async fn run_sync(
     pool: &PgPool,
     cfg: &YnabConfig,
     user: Uuid,
     mode: SyncMode,
 ) -> Result<SyncReport, SyncError> {
-    let started_at = Utc::now();
-    let result = sync_once(pool, cfg, user, mode, started_at).await;
-    let failed = match &result {
-        Err(
-            err @ (SyncError::Ynab(_) | SyncError::Map(_) | SyncError::Plan(_) | SyncError::Db(_)),
-        ) => Some(err),
-        _ => None,
-    };
-    if let Some(err) = failed {
-        let finished_at = Utc::now();
-        let text = err.to_string();
+    let started_at = whole_micros(Utc::now());
+    let result = guard_panic(sync_once(pool, cfg, user, mode, started_at)).await;
+    if let Some(text) = result.as_ref().err().and_then(stored_text) {
+        let finished_at = whole_micros(Utc::now());
         if let Err(store_err) = store_error(pool, user, &text, started_at, finished_at).await {
             tracing::error!(error = %store_err, "ynab sync could not store its error outcome");
         }
@@ -125,9 +128,40 @@ pub async fn run_sync(
     result
 }
 
+/// The result of `run`, or `Internal` when it panics (R-162, D-45). The panic unwinds through
+/// `run` and drops its transaction, which rolls back and releases the user lock (R-085).
+async fn guard_panic<T>(run: impl Future<Output = Result<T, SyncError>>) -> Result<T, SyncError> {
+    // Unwind safe: `run` is not polled again after a panic, and a dropped transaction rolls back.
+    match AssertUnwindSafe(run).catch_unwind().await {
+        Ok(result) => result,
+        Err(_panic) => Err(SyncError::Internal),
+    }
+}
+
+/// The text that a failed run stores; `None` for a refused run, which stores nothing (D-44).
+fn stored_text(error: &SyncError) -> Option<String> {
+    match error {
+        SyncError::Ynab(_)
+        | SyncError::Map(_)
+        | SyncError::Plan(_)
+        | SyncError::Db(_)
+        | SyncError::Internal => Some(error.to_string()),
+        SyncError::FirstSyncRequired
+        | SyncError::Busy
+        | SyncError::PlanChanged { .. }
+        | SyncError::Standby => None,
+    }
+}
+
+/// Cuts an instant to whole microseconds, the precision of `timestamptz`, so that a run logs the
+/// same instants that it stores (R-163, D-48).
+fn whole_micros(instant: DateTime<Utc>) -> DateTime<Utc> {
+    instant.trunc_subsecs(6)
+}
+
 /// The steps of one run after `started_at`, all in one transaction that is rolled back when a
-/// step fails: standby check (R-087), user lock (R-086), plan check, fetch, map, apply and the
-/// stored outcome, in the D-8 and D-9 order.
+/// step fails: standby check (R-087), user lock (R-086), plan check, fetch, map, apply,
+/// balance check (R-090) and the stored outcome, in the D-8 and D-9 order.
 async fn sync_once(
     pool: &PgPool,
     cfg: &YnabConfig,
@@ -157,15 +191,11 @@ async fn sync_once(
             return Err(SyncError::Busy);
         }
 
+        let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
         let (plan_id, last_knowledge) = match mode {
-            SyncMode::Replace => match &cfg.plan_id {
-                Some(id) => (id.clone(), None),
-                // Plan selection without YNAB_PLAN_ID is step S11 (R-088).
-                None => return Err(SyncError::NotConfigured),
-            },
+            SyncMode::Replace => (replace_plan(&mut tx, cfg, &client, user).await?, None),
             SyncMode::Delta => delta_start(&mut tx, cfg, user).await?,
         };
-        let client = YnabClient::new(cfg).map_err(SyncError::Ynab)?;
         let export = client
             .get_plan(&plan_id, last_knowledge)
             .await
@@ -183,6 +213,14 @@ async fn sync_once(
         let stats = apply::apply(&mut tx, user, &changes)
             .await
             .map_err(SyncError::Db)?;
+        let balance_differences = balance_differences(
+            &mut tx,
+            user,
+            &export.plan.accounts,
+            &changes.accounts.records,
+        )
+        .await
+        .map_err(SyncError::Db)?;
         let report = SyncReport {
             mode,
             plan_id: changes.plan_id.clone(),
@@ -190,9 +228,9 @@ async fn sync_once(
             server_knowledge: changes.server_knowledge,
             stats,
             rounded_amounts: changes.rounded(),
-            balance_differences: Vec::new(),
+            balance_differences,
         };
-        let finished_at = Utc::now();
+        let finished_at = whole_micros(Utc::now());
         store_ok(&mut tx, user, &report, started_at, finished_at)
             .await
             .map_err(SyncError::Db)?;
@@ -223,6 +261,51 @@ async fn sync_once(
     Ok(report)
 }
 
+/// Returns the plan of a replace run: `YNAB_PLAN_ID` when set, else the stored plan, else the
+/// only plan of the token, from one `GET /plans` (R-088, D-5).
+async fn replace_plan(
+    conn: &mut PgConnection,
+    cfg: &YnabConfig,
+    client: &YnabClient,
+    user: Uuid,
+) -> Result<String, SyncError> {
+    if let Some(id) = &cfg.plan_id {
+        return Ok(id.clone());
+    }
+    // The row of a user whose runs all failed has no plan.
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("select plan_id from ynab_sync_state where user_id = $1")
+            .bind(user)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(SyncError::Db)?;
+    if let Some(Some(stored)) = row {
+        return Ok(stored);
+    }
+    only_plan(client.list_plans().await.map_err(SyncError::Ynab)?)
+}
+
+/// The id of the only plan in `plans`. No plan or more than one is an error with the R-088
+/// text, which lists the plans by name, then id.
+fn only_plan(mut plans: Vec<PlanSummary>) -> Result<String, SyncError> {
+    match plans.as_slice() {
+        [] => Err(SyncError::Plan("no YNAB plan found".to_string())),
+        [plan] => Ok(plan.id.clone()),
+        _ => {
+            plans.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+            let list: Vec<String> = plans
+                .iter()
+                .map(|plan| format!("{} ({})", plan.name, plan.id))
+                .collect();
+            Err(SyncError::Plan(format!(
+                "YNAB_PLAN_ID is not set and the token has {} plans: {}",
+                list.len(),
+                list.join(", ")
+            )))
+        }
+    }
+}
+
 /// Returns the plan and the stored knowledge of a delta run. Refuses with `FirstSyncRequired`
 /// when no knowledge is stored (R-084) and with `PlanChanged` when `YNAB_PLAN_ID` differs from
 /// the stored plan (R-089). Without `YNAB_PLAN_ID` the stored plan is used (R-088).
@@ -248,6 +331,58 @@ async fn delta_start(
         }),
         _ => Ok((stored, Some(knowledge))),
     }
+}
+
+/// The accounts of the export whose Altitude balance differs from the YNAB balance, sorted by
+/// name, then id (R-090, A20, D-28). Deleted accounts are left out; closed ones are compared.
+/// Runs after the apply, which links every account of the export.
+async fn balance_differences(
+    conn: &mut PgConnection,
+    user: Uuid,
+    exported: &[Account],
+    records: &[AccountRecord],
+) -> Result<Vec<BalanceDifference>, sqlx::Error> {
+    // A record does not tell a deleted account from a closed one; the export does.
+    let deleted: HashSet<&str> = exported
+        .iter()
+        .filter(|account| account.deleted)
+        .map(|account| account.id.as_str())
+        .collect();
+    let ynab_balances: HashMap<&str, i64> = records
+        .iter()
+        .filter(|record| !deleted.contains(record.ynab_id.as_str()))
+        .map(|record| (record.ynab_id.as_str(), record.ynab_balance_cents))
+        .collect();
+
+    // An account without rows has no total: its balance is 0.
+    let linked: Vec<(String, Uuid, String, i64)> = sqlx::query_as(
+        "select l.ynab_id, a.id, a.name, coalesce(t.total_cents, 0) \
+         from ynab_links l \
+         join accounts a on a.id = l.altitude_id and a.user_id = l.user_id \
+         left join budget_account_totals($1) t on t.account_id = a.id \
+         where l.user_id = $1 and l.kind = $2",
+    )
+    .bind(user)
+    .bind(LinkKind::Account.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut differences: Vec<BalanceDifference> = linked
+        .into_iter()
+        .filter_map(|(ynab_id, account_id, name, altitude_cents)| {
+            // A linked account that this export does not hold is not compared (D-28).
+            let ynab_cents = *ynab_balances.get(ynab_id.as_str())?;
+            Some(BalanceDifference {
+                account_id,
+                name,
+                altitude_cents,
+                ynab_cents,
+            })
+        })
+        .filter(|difference| difference.altitude_cents != difference.ynab_cents)
+        .collect();
+    differences.sort_by(|a, b| (&a.name, a.account_id).cmp(&(&b.name, b.account_id)));
+    Ok(differences)
 }
 
 /// Stores plan, knowledge and the ok outcome of a run in `ynab_sync_state` (R-092, D-4).
@@ -397,14 +532,17 @@ fn deserialize_mode<'de, D: Deserializer<'de>>(d: D) -> Result<SyncMode, D::Erro
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use chrono::{DateTime, TimeZone, Timelike, Utc};
     use serde_json::json;
     use uuid::Uuid;
 
     use crate::ynab::apply::ApplyStats;
     use crate::ynab::client::YnabError;
     use crate::ynab::model::{MapError, SyncMode};
-    use crate::ynab::sync::{BalanceDifference, LastRun, SyncError, SyncReport, SyncStatus};
+    use crate::ynab::sync::{
+        guard_panic, stored_text, whole_micros, BalanceDifference, LastRun, SyncError, SyncReport,
+        SyncStatus,
+    };
 
     fn report() -> SyncReport {
         let mut stats = ApplyStats::default();
@@ -561,6 +699,115 @@ mod tests {
             ),
         ] {
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    /// 2026-01-02T03:04:05 UTC with `nanos` nanoseconds after the second.
+    fn at_nanos(nanos: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
+            .unwrap()
+            .with_nanosecond(nanos)
+            .unwrap()
+    }
+
+    // R-163, D-48: the part below one microsecond is cut, not rounded.
+    #[test]
+    fn run_time_below_a_microsecond_is_cut_not_rounded() {
+        assert_eq!(whole_micros(at_nanos(123_456_789)), at_nanos(123_456_000));
+    }
+
+    // R-163: the last nanosecond of a second is not carried into the next second.
+    #[test]
+    fn run_time_at_the_end_of_a_second_stays_in_that_second() {
+        assert_eq!(whole_micros(at_nanos(999_999_999)), at_nanos(999_999_000));
+    }
+
+    // R-163: a time that is already whole microseconds does not change.
+    #[test]
+    fn run_time_in_whole_microseconds_is_unchanged() {
+        for nanos in [0, 1_000, 123_456_000, 999_999_000] {
+            assert_eq!(whole_micros(at_nanos(nanos)), at_nanos(nanos));
+        }
+    }
+
+    // R-162, D-45, ST-03: a panic becomes `Internal`, whose text does not hold the panic text.
+    #[tokio::test]
+    async fn panic_in_a_run_becomes_internal_without_the_panic_text() {
+        let error = guard_panic::<u32>(async { panic!("tok-secret-123") })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SyncError::Internal), "{error:?}");
+        assert_eq!(error.to_string(), "internal error");
+        assert_eq!(stored_text(&error).as_deref(), Some("internal error"));
+    }
+
+    // R-162: also a panic after the run has waited once, with a formatted (`String`) payload.
+    #[tokio::test]
+    async fn panic_after_a_wait_becomes_internal() {
+        let token = "tok-secret-123";
+        let result = guard_panic::<u32>(async move {
+            tokio::task::yield_now().await;
+            panic!("request with {token} failed")
+        })
+        .await;
+        assert!(matches!(result, Err(SyncError::Internal)), "{result:?}");
+    }
+
+    // R-162, R-085: a run that does not panic keeps its value and its own error.
+    #[tokio::test]
+    async fn guard_keeps_the_result_of_a_run_without_a_panic() {
+        let ok = guard_panic(async { Ok(7_u32) }).await;
+        assert!(matches!(ok, Ok(7)), "{ok:?}");
+
+        let failed = guard_panic::<u32>(async { Err(SyncError::Busy) }).await;
+        assert!(matches!(failed, Err(SyncError::Busy)), "{failed:?}");
+
+        let failed =
+            guard_panic::<u32>(async { Err(SyncError::Plan("no YNAB plan found".to_string())) })
+                .await;
+        assert!(
+            matches!(&failed, Err(SyncError::Plan(text)) if text == "no YNAB plan found"),
+            "{failed:?}"
+        );
+    }
+
+    // R-162, R-085, D-44: a failed run stores its text.
+    #[test]
+    fn failed_runs_store_their_text() {
+        let database = format!("database error: {}", sqlx::Error::PoolClosed);
+        for (error, text) in [
+            (SyncError::Internal, "internal error"),
+            (
+                SyncError::Ynab(YnabError::Parse("bad json".to_string())),
+                "YNAB response not understood: bad json",
+            ),
+            (
+                SyncError::Map(MapError::CurrencyUnknown),
+                "YNAB plan currency format is unknown",
+            ),
+            (
+                SyncError::Plan("no YNAB plan found".to_string()),
+                "no YNAB plan found",
+            ),
+            (SyncError::Db(sqlx::Error::PoolClosed), database.as_str()),
+        ] {
+            assert_eq!(stored_text(&error).as_deref(), Some(text), "{error:?}");
+        }
+    }
+
+    // R-162, D-44: a refused run stores nothing.
+    #[test]
+    fn refused_runs_store_no_text() {
+        for error in [
+            SyncError::FirstSyncRequired,
+            SyncError::Busy,
+            SyncError::PlanChanged {
+                stored: "p1".to_string(),
+                wanted: "p2".to_string(),
+            },
+            SyncError::Standby,
+        ] {
+            assert_eq!(stored_text(&error), None, "{error:?}");
         }
     }
 }
