@@ -1,6 +1,6 @@
 //! Transaction and payee apply (R-073, R-074, R-075, R-076, R-077, R-080, R-150, R-159,
 //! R-188, R-189, R-190, R-191, R-192), split upserts (R-078, R-193) and the parts without a link
-//! (R-213, R-223) and split deletes (R-079).
+//! (R-213, R-223), split deletes (R-079) and the parts of a row of another kind (R-194).
 //! Needs the sandbox database: `sandbox/run.sh`.
 
 mod common;
@@ -1366,5 +1366,80 @@ async fn transaction_changes_are_applied_before_split_changes() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    guard.drop_db(pool).await;
+}
+
+// R-194, D-58, D-54, A99, ST-25: an upsert that gives an existing row kind `transfer` or
+// `starting` deletes all its parts and their links and counts the parts, also when the row is
+// found by the other id. A normal record, a skipped record and another user's parts keep theirs.
+#[tokio::test]
+async fn a_row_that_gets_another_kind_loses_its_parts_and_their_links() {
+    let (pool, guard, user) = setup().await;
+    let other = new_user(&pool, "b@example.com").await;
+    let account = named(&pool, user, LinkKind::Account, "a1").await;
+    let theirs = named(&pool, other, LinkKind::Account, "a1").await;
+    let foreign = linked_row(&pool, other, theirs, &["t1"], &[Some("s1"), None]).await;
+    let pair = linked_row(&pool, user, account, &["t1"], &[Some("s1"), Some("s2")]).await;
+    let start = linked_row(&pool, user, account, &["r"], &[Some("s3"), None]).await;
+    let keyed = linked_row(&pool, user, account, &["d"], &[Some("s4")]).await;
+    let normal = linked_row(&pool, user, account, &["n"], &[Some("s5"), None]).await;
+    let unmapped = linked_row(&pool, user, account, &["z"], &[Some("s6")]).await;
+    let parts_of = |row: &[Uuid]| {
+        let mut ids = row[1..].to_vec();
+        ids.sort();
+        ids
+    };
+    let kind_of = |id| {
+        let pool = &pool;
+        async move { linked(pool, user, id).await.1["kind"].clone() }
+    };
+
+    // The split records of the row come in the same change set and are skipped.
+    let changes = TransactionChanges {
+        upserts: vec![transfer("t1", None, "a1")],
+        splits: vec![split("s1", "t1"), split("s2", "t1")],
+        ..Default::default()
+    };
+    assert_eq!(part_counts(&pool, user, &changes).await, (2, 0, 2));
+    assert_eq!(kind_of("t1").await, "transfer");
+    assert_eq!(part_ids(&pool, pair[0]).await, Vec::<Uuid>::new());
+
+    let starting = TransactionRecord {
+        kind: TxKind::Starting,
+        ..record("r", "a1")
+    };
+    let changes = TransactionChanges {
+        upserts: vec![
+            starting,
+            transfer("c", Some("d"), "a1"),
+            record("n", "a1"),
+            transfer("z", None, "a-unlinked"),
+        ],
+        ..Default::default()
+    };
+    let stats = run(&pool, user, &changes).await;
+    assert_eq!((stats.upserted, stats.skipped), (3, 1));
+    assert_eq!(stats.splits_deleted, 3);
+    assert_eq!(kind_of("r").await, "starting");
+    assert_eq!(part_ids(&pool, start[0]).await, Vec::<Uuid>::new());
+    assert_eq!(part_ids(&pool, keyed[0]).await, Vec::<Uuid>::new());
+    for row in [&normal, &unmapped] {
+        assert_eq!(part_ids(&pool, row[0]).await, parts_of(row));
+    }
+
+    let links: Vec<(String, Uuid)> = sqlx::query_as(
+        "select ynab_id, altitude_id from ynab_links \
+         where user_id = $1 and kind = 'subtransaction' order by ynab_id",
+    )
+    .bind(user)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = vec![("s5".into(), normal[1]), ("s6".into(), unmapped[1])];
+    assert_eq!(links, expected);
+    assert_eq!(part_ids(&pool, foreign[0]).await, parts_of(&foreign));
+    assert_eq!(part(&pool, other, "s1").await.0, foreign[1]);
+
+    assert_eq!(part_counts(&pool, user, &changes).await, (0, 0, 0));
     guard.drop_db(pool).await;
 }

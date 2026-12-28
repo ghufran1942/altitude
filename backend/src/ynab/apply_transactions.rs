@@ -26,9 +26,10 @@ pub struct TransactionStats {
     pub deleted: u32,
     /// Split records written, new or updated.
     pub splits_upserted: u32,
-    /// Parts removed by a split delete (R-079), or because they have no link and the run brings
-    /// parts for their row (R-213). A split delete without a link or whose part is gone is not
-    /// counted, nor is a part that goes with its row.
+    /// Parts removed by a split delete (R-079), because they have no link and the run brings
+    /// parts for their row (R-213), or because their row gets a kind other than `normal`
+    /// (R-194). A split delete without a link or whose part is gone is not counted, nor is a part
+    /// that goes with its row.
     pub splits_deleted: u32,
     /// Split records not written because their parent has no link, no row, or a row of a kind
     /// other than `normal` (R-193, D-58).
@@ -92,10 +93,7 @@ pub async fn apply(
     for record in &changes.upserts {
         match linked_ids(&mut *conn, user, record).await? {
             Some(ids) => {
-                if upsert(&mut *conn, user, record, &ids).await? {
-                    stats.deleted += 1;
-                }
-                stats.upserted += 1;
+                upsert(&mut *conn, user, record, &ids, &mut stats).await?;
             }
             None => stats.skipped += 1,
         }
@@ -126,18 +124,9 @@ pub async fn apply(
 }
 
 /// Deletes a linked row with its parts, the links of its parts and all its transaction links
-/// (R-077, D-54); `false` when the row no longer exists. The part links go first, because the
-/// parts that name them go with the row (`on delete cascade`).
+/// (R-077, D-54); `false` when the row no longer exists. Its parts are not counted.
 async fn delete(conn: &mut PgConnection, user: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
-    sqlx::query(
-        "delete from ynab_links where user_id = $1 and kind = $2 and altitude_id in \
-         (select id from transaction_splits where user_id = $1 and transaction_id = $3)",
-    )
-    .bind(user)
-    .bind(LinkKind::Subtransaction.as_str())
-    .bind(id)
-    .execute(&mut *conn)
-    .await?;
+    delete_parts(&mut *conn, user, id).await?;
     let result = sqlx::query("delete from transactions where user_id = $1 and id = $2")
         .bind(user)
         .bind(id)
@@ -150,6 +139,31 @@ async fn delete(conn: &mut PgConnection, user: Uuid, id: Uuid) -> Result<bool, s
         .execute(&mut *conn)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Deletes all parts of a row and their links, and returns the number of parts (D-54, D-58). The
+/// links go first, because they are found through the parts.
+async fn delete_parts(
+    conn: &mut PgConnection,
+    user: Uuid,
+    parent: Uuid,
+) -> Result<u32, sqlx::Error> {
+    sqlx::query(
+        "delete from ynab_links where user_id = $1 and kind = $2 and altitude_id in \
+         (select id from transaction_splits where user_id = $1 and transaction_id = $3)",
+    )
+    .bind(user)
+    .bind(LinkKind::Subtransaction.as_str())
+    .bind(parent)
+    .execute(&mut *conn)
+    .await?;
+    let result =
+        sqlx::query("delete from transaction_splits where user_id = $1 and transaction_id = $2")
+            .bind(user)
+            .bind(parent)
+            .execute(&mut *conn)
+            .await?;
+    Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
 }
 
 /// Resolves the ids of a record; `None` when its account has no link (R-075). A transfer account
@@ -180,15 +194,17 @@ async fn linked_ids(
 
 /// Updates the row linked to the record's own id, else the row linked to its other id (R-076),
 /// or inserts one when neither link names a row that exists (D-19). Then only the ids of the
-/// record link to the row; another row of the other id is deleted (R-189, D-54). Returns `true`
-/// when it deleted such a row. The links are written in every case, because the payee id can
-/// change (D-3). They keep their payee id when the only live side is not the kept one (R-192).
+/// record link to the row; another row of the other id is deleted (R-189, D-54). An existing row
+/// that gets a kind other than `normal` loses its parts and their links (R-194, D-58). The links
+/// are written in every case, because the payee id can change (D-3). They keep their payee id
+/// when the only live side is not the kept one (R-192). Adds what it wrote and deleted to `stats`.
 async fn upsert(
     conn: &mut PgConnection,
     user: Uuid,
     record: &TransactionRecord,
     ids: &LinkedIds,
-) -> Result<bool, sqlx::Error> {
+    stats: &mut TransactionStats,
+) -> Result<(), sqlx::Error> {
     let own = link_get(&mut *conn, user, LinkKind::Transaction, &record.ynab_id).await?;
     let other = match &record.other_ynab_id {
         Some(ynab_id) => link_get(&mut *conn, user, LinkKind::Transaction, ynab_id).await?,
@@ -201,6 +217,9 @@ async fn upsert(
     if let (None, Some(id)) = (updated, other) {
         updated = update(&mut *conn, user, id, record, ids).await?;
     }
+    if let (Some(id), TxKind::Transfer | TxKind::Starting) = (updated, record.kind) {
+        stats.splits_deleted += delete_parts(&mut *conn, user, id).await?;
+    }
     let (id, payee_ynab_id) = match updated {
         Some(id) if record.only_side == Some(PairSide::Other) => {
             (id, link_payee(&mut *conn, user, id).await?)
@@ -211,10 +230,11 @@ async fn upsert(
             (id, record.payee_ynab_id.clone())
         }
     };
-    let other_deleted = match other {
-        Some(other) if other != id => delete(&mut *conn, user, other).await?,
-        _ => false,
-    };
+    if let Some(other) = other {
+        if other != id && delete(&mut *conn, user, other).await? {
+            stats.deleted += 1;
+        }
+    }
     delete_other_links(&mut *conn, user, id, record).await?;
     for ynab_id in std::iter::once(&record.ynab_id).chain(&record.other_ynab_id) {
         link_set(
@@ -227,7 +247,8 @@ async fn upsert(
         )
         .await?;
     }
-    Ok(other_deleted)
+    stats.upserted += 1;
+    Ok(())
 }
 
 /// The YNAB payee id of a row's transaction links, if any. All links of a row hold the same one.
